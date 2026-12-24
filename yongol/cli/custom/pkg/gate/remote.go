@@ -84,12 +84,15 @@ func compareFetched(ctx context.Context, r repository, env []string, ref, tip st
 		return unknown
 	}
 	if _, err := git(ctx, tmp, nil, "rev-parse", "--verify", "--quiet", tip+"^{commit}"); err != nil {
-		if errors.Is(err, errCut) {
-			return unknown
-		}
-		return diverged // 원격의 이력을 다 받았는데도 그 커밋이 없다.
+		return unknown // 원본에서 없어진 커밋은 이력을 견줄 수 없다.
 	}
 	return compare(ctx, tmp, tip, fetched)
+}
+
+// lost는 원본 저장소에서 tip이 없어졌는지 본다.
+func lost(ctx context.Context, r repository, tip string) bool {
+	_, err := git(ctx, r.Dir, nil, "rev-parse", "--verify", "--quiet", tip+"^{commit}")
+	return err != nil && !errors.Is(err, errCut)
 }
 
 var errBusy = errors.New("앞선 내보내기가 아직 끝나지 않았습니다. 잠시 뒤 다시 하세요")
@@ -119,7 +122,7 @@ func holdExport(ctx context.Context, dir string, wait time.Duration) (*os.File, 
 	}
 }
 
-// started는 시작만 적히고 끝이 적히지 않은 내보내기다.
+// started는 시작만 적히고 끝이 적히지 않은 내보내기다. 같은 커밋을 여러 번 시작했으면 마지막 것이다.
 type started struct {
 	id  int64
 	age time.Duration
@@ -134,45 +137,69 @@ func (s started) of(r repository) bool {
 const (
 	reasonDiverged = "원격에 다른 이력"
 	reasonCut      = "도중에 끊김"
+	reasonNoToken  = "자격 없음"
 )
 
-// settle은 끝이 적히지 않은 내보내기의 결과를 원격에서 확인해 적고, 적은 종류를 돌려준다. 아직 모르면 비어 있다.
-// 끊긴 푸시를 원격이 마저 처리하고 있을 수 있으므로, 원격에 없다는 것은 시작한 지 grace가 지났을 때만 적는다.
-func settle(ctx context.Context, st store, r repository, env []string, s started, grace time.Duration) (string, error) {
+// settle은 끝이 적히지 않은 내보내기의 결과를 원격에서 확인해 적고, 원격의 상태를 돌려준다.
+// 끊긴 푸시를 원격이 마저 처리하고 있을 수 있으므로, 원격에 없다는 것은 overdue일 때만 실패로 적는다.
+func settle(ctx context.Context, st store, r repository, env []string, s started, overdue bool) (standing, error) {
 	e := s.e
 	e.Detail = maps.Clone(e.Detail)
-	switch inspect(ctx, r, env, e.Ref, e.New) {
-	case arrived:
+	state := inspect(ctx, r, env, e.Ref, e.New)
+	switch {
+	case state == arrived:
 		e.Kind = "exported"
-	case diverged:
+	case state == diverged:
 		e.Kind, e.Detail["reason"] = "export-refused", reasonDiverged
-	case behind:
-		if s.age < grace {
-			return "", nil
-		}
+	case state == behind && overdue:
 		e.Kind, e.Detail["reason"] = "export-failed", reasonCut
 	default:
-		return "", nil
+		return state, nil
 	}
-	return e.Kind, st.record(ctx, e)
+	return state, st.record(context.WithoutCancel(ctx), e)
 }
 
-// 끝을 모르는 내보내기를 다시 보는 간격과, 원격에 없다고 적기까지 두는 시간이다.
-var (
-	settleEvery = 30 * time.Second
-	settleGrace = 2 * time.Minute
+const (
+	settleEvery = 30 * time.Second // 끝을 모르는 내보내기를 다시 보는 간격
+	settleLimit = 15 * time.Second // 확인 하나의 상한. 끊는 시간까지 더해도 exportWait보다 짧아야 다른 가지의 내보내기를 막지 않는다
+	remoteSlack = 2 * time.Minute  // Git이 끝난 뒤 원격이 마저 처리하도록 두는 시간
+
+	// settleGrace는 시작을 적은 때부터 원격에 없다고 적기까지 두는 시간이다. 시작을 적은 뒤 확인과 푸시가 저마다 gitTime까지 걸릴 수 있다.
+	settleGrace = 2*(gitTime+cutWait+killWait) + remoteSlack
 )
+
+// settler는 끝을 모르는 내보내기를 원격에서 확인한다.
+// quiet은 저장소마다 앞선 푸시가 살아 있는 것을 마지막으로 본 때다. 죽은 PushMan이 남긴 푸시는 gitTime을 넘겨 돌 수 있다.
+type settler struct {
+	log   *log.Logger
+	since time.Time // 뜬 때. 뜨기 전에 돌던 푸시는 그 직전까지 살아 있었을 수 있다
+	quiet map[string]time.Time
+}
+
+func newSettler(logger *log.Logger) *settler {
+	return &settler{log: logger, since: time.Now(), quiet: map[string]time.Time{}}
+}
+
+// overdue는 늦게라도 원격에 닿을 때가 지났는지 본다.
+func (t *settler) overdue(s started, now time.Time) bool {
+	last := t.since
+	if seen, ok := t.quiet[s.e.Repo]; ok {
+		last = seen
+	}
+	return s.age >= settleGrace && now.Sub(last) >= remoteSlack
+}
 
 // settling은 뜰 때와 그 뒤 되풀이해 끝을 모르는 내보내기를 확인한다. 다시 내보내지는 않는다.
 func settling(ctx context.Context, logger *log.Logger) {
+	t := newSettler(logger)
 	for ctx.Err() == nil {
-		busy, err := settleAll(ctx, logger)
+		busy, err := t.all(ctx)
 		if err != nil && ctx.Err() == nil {
 			logger.Printf("내보내기 확인: %v. %v 뒤 다시 합니다", err, settleEvery)
 		}
 		pause := settleEvery
 		if busy {
-			pause = min(pause, 2*time.Second)
+			pause = 2 * time.Second
 		}
 		select {
 		case <-ctx.Done():
@@ -181,8 +208,8 @@ func settling(ctx context.Context, logger *log.Logger) {
 	}
 }
 
-// settleAll은 끝을 모르는 내보내기를 한 번씩 확인한다. 앞선 푸시가 아직 살아 있는 것이 있으면 참을 돌려준다.
-func settleAll(ctx context.Context, logger *log.Logger) (busy bool, err error) {
+// all은 끝을 모르는 내보내기를 한 번씩 확인한다. 앞선 푸시가 아직 살아 있는 것이 있으면 참을 돌려준다.
+func (t *settler) all(ctx context.Context) (busy bool, err error) {
 	st, err := openStore(ctx)
 	if err != nil {
 		return false, err
@@ -201,41 +228,51 @@ func settleAll(ctx context.Context, logger *log.Logger) (busy bool, err error) {
 			if !s.of(r) {
 				continue
 			}
-			kind, failed := settleOne(ctx, st, r, s)
-			switch {
-			case errors.Is(failed, errBusy):
-				busy = true
-			case failed != nil:
+			state, failed := t.one(ctx, st, r, s)
+			if errors.Is(failed, errBusy) {
+				t.quiet[r.Name], busy = time.Now(), true
+				break
+			}
+			if failed != nil {
 				err = failed // 한 저장소의 실패가 나머지를 막지 않는다.
-			case kind != "":
-				logger.Printf("내보내기 확인: %s %s %s", r.Name, s.e.Ref, kind)
+			}
+			if state == unknown && !lost(ctx, r, s.e.New) {
+				break // 닿지 않는 원격을 가지마다 기다리면 그동안 이 저장소의 내보내기가 막힌다.
 			}
 		}
 	}
 	return busy, err
 }
 
-func settleOne(ctx context.Context, st store, r repository, s started) (string, error) {
+func (t *settler) one(ctx context.Context, st store, r repository, s started) (standing, error) {
 	env, err := exportEnv(r.Export)
 	if err != nil {
-		return "", nil // 자격이 없어 확인할 수 없다. 모르는 채로 둔다.
+		return unknown, nil // 자격이 없어 확인할 수 없다. 모르는 채로 둔다.
 	}
 	lock, err := holdExport(ctx, r.Dir, 0)
 	if err != nil {
-		return "", err
+		return unknown, err
 	}
 	defer lock.Close()
 	// 잠그기 전에 다른 쪽이 끝을 적었을 수 있다.
 	open, err := st.unfinished(ctx)
 	if err != nil {
-		return "", err
+		return unknown, err
 	}
 	for _, now := range open {
-		if now.id == s.id {
-			return settle(ctx, st, r, env, now, settleGrace)
+		if now.id != s.id {
+			continue
 		}
+		limited, cancel := context.WithTimeout(ctx, settleLimit)
+		defer cancel()
+		overdue := t.overdue(now, time.Now())
+		state, err := settle(limited, st, r, env, now, overdue)
+		if err == nil && (state == arrived || state == diverged || state == behind && overdue) {
+			t.log.Printf("내보내기 확인: %s %s %.12s %s", r.Name, s.e.Ref, s.e.New, [...]string{arrived: "원격에 있음", behind: "원격에 없음", diverged: "원격의 이력이 다름"}[state])
+		}
+		return state, err
 	}
-	return "", nil
+	return behind, nil
 }
 
 // finishExports는 내려갈 때 도는 내보내기가 끝나기를 limit까지 기다린다.

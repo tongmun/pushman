@@ -143,6 +143,13 @@ func gitEnv(extra ...string) []string {
 
 const gitLimit = 8 << 20
 
+// gitTime은 Git 명령 하나의 시간 상한이다. 끊을 때는 SIGTERM 뒤에 cutWait, SIGKILL 뒤에 killWait까지 기다린다.
+const (
+	gitTime  = 2 * time.Minute
+	cutWait  = 5 * time.Second
+	killWait = time.Second
+)
+
 // errCut은 Git이 스스로 끝나지 않고 시간이나 신호로 끊긴 것이다.
 var errCut = errors.New("도중에 끊김")
 
@@ -153,21 +160,24 @@ func git(ctx context.Context, dir string, env []string, args ...string) ([]byte,
 
 // gitHolding은 git과 같고, held를 Git과 그 자식에게 물려준다.
 func gitHolding(ctx context.Context, held *os.File, dir string, env []string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, gitTime)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
 	if env == nil {
 		env = gitEnv()
 	}
 	cmd.Env = env
-	gently(cmd)
 	if held != nil {
 		cmd.ExtraFiles = []*os.File{held}
 	}
 	var out, fail bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &capped{w: &out, left: gitLimit}, &capped{w: &fail, left: 4096}
-	if err := cmd.Run(); err != nil {
+	err := runGroup(ctx, cmd, true)
+	if errors.Is(err, errLeft) {
+		return nil, fmt.Errorf("git %s 실패: %w", args[0], errCut) // 남은 출력이 아직 버퍼에 쓰일 수 있다.
+	}
+	if err != nil {
 		var exit *exec.ExitError
 		if ctx.Err() != nil || errors.As(err, &exit) && exit.ExitCode() < 0 {
 			return out.Bytes(), fmt.Errorf("git %s 실패: %w", args[0], errCut)
@@ -177,10 +187,44 @@ func gitHolding(ctx context.Context, held *os.File, dir string, env []string, ar
 	return out.Bytes(), nil
 }
 
-// gently는 끊을 때 SIGTERM을 먼저 보내게 한다. 바로 죽이면 Git이 잠금 파일을 남겨 그 가지에 다시 쓰지 못한다.
-func gently(cmd *exec.Cmd) {
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-	cmd.WaitDelay = 5 * time.Second
+// errLeft는 SIGKILL 뒤에도 출력을 다 옮기지 못해 두고 떠난 것이다.
+var errLeft = errors.New("끊은 명령이 정리되지 않음")
+
+// runGroup은 cmd를 자기 프로세스 그룹에서 끝까지 돌린다. 스스로 끝나면 남은 출력은 얼마가 걸려도 다 옮긴다.
+// ctx가 끝나면 SIGTERM을 보내고, 그래도 남은 것이 있으면 그룹 전체에 SIGKILL을 보낸다. Git의 자식이 남으면 물려받은 잠금을 계속 쥔다.
+// 처음부터 SIGKILL을 보내면 Git이 잠금 파일을 남겨 그 가지에 다시 쓰지 못한다.
+// all이 거짓이면 SIGTERM은 cmd에만 보낸다. 터미널의 신호는 이 그룹에 닿지 않으므로 부르는 쪽이 받아 ctx를 끝내야 한다.
+func runGroup(ctx context.Context, cmd *exec.Cmd, all bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+	}
+	group := -cmd.Process.Pid
+	if all {
+		syscall.Kill(group, syscall.SIGTERM)
+	} else {
+		cmd.Process.Signal(syscall.SIGTERM)
+	}
+	for end := time.Now().Add(cutWait); time.Now().Before(end) && syscall.Kill(group, 0) == nil; {
+		time.Sleep(20 * time.Millisecond)
+	}
+	syscall.Kill(group, syscall.SIGKILL)
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(killWait):
+		return errLeft
+	}
 }
 
 // capped는 정한 크기까지만 쓰고 나머지는 버린다.

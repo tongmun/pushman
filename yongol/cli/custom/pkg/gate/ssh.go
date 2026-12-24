@@ -70,7 +70,7 @@ func (s *server) drain(abort func()) {
 	abort()
 	select {
 	case <-done:
-	case <-time.After(6 * time.Second):
+	case <-time.After(cutWait + 2*killWait):
 	}
 }
 
@@ -251,19 +251,16 @@ func (s *server) run(ctx context.Context, pusher, command string, channel ssh.Ch
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-c", "pack.threads=1", "-c", "pack.windowMemory=64m", verb, r.Dir)
-	gently(cmd)
+	cmd := exec.Command("git", "-c", "pack.threads=1", "-c", "pack.windowMemory=64m", verb, r.Dir)
 	cmd.Env = gitEnv("PUSHMAN_REPO="+r.Name, "PUSHMAN_PUSHER="+pusher)
 	cmd.Stdout, cmd.Stderr = channel, channel.Stderr()
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return refuse("Git을 시작하지 못했습니다.")
 	}
-	if err := cmd.Start(); err != nil {
-		return refuse("Git을 시작하지 못했습니다.")
-	}
 	go func() { io.Copy(in, channel); in.Close() }()
-	err = cmd.Wait()
+	// 끊을 때 훅은 하던 기록을 마칠 틈을 준다.
+	err = runGroup(ctx, cmd, false)
 	s.log.Printf("%s %s (%s) 끝남: %v", verb, name, pusher, err == nil)
 	var exit *exec.ExitError
 	switch {

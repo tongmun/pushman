@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// 원격에 없다는 것은 끊긴 푸시를 원격이 마저 처리할 시간이 지난 뒤에만 적는다.
+// 원격에 없다는 것은 시작한 때부터도, 푸시가 살아 있던 마지막 때부터도 넉넉히 지난 뒤에만 적는다.
 func TestSettleGrace(t *testing.T) {
 	w := start(t)
 	dir := w.work("out")
@@ -23,17 +23,39 @@ func TestSettleGrace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, _ := openStore(context.Background())
 	tip := strings.TrimSpace(w.run(dir, "git", "rev-parse", "HEAD"))
 	s := started{e: event{Kind: "export-started", Repo: r.Name, Ref: "refs/heads/main", New: tip, Detail: map[string]any{"remote": r.Export}}}
+	now := time.Now()
+	if settleGrace < 2*gitTime+remoteSlack || settleLimit+cutWait+killWait >= exportWait {
+		t.Fatal("시간 상수가 어긋난다")
+	}
 	for _, tt := range []struct {
-		age  time.Duration
-		want string
-	}{{settleGrace - time.Second, ""}, {settleGrace, "export-failed"}} {
-		s.age = tt.age
-		if kind, err := settle(context.Background(), st, r, gitEnv(), s, settleGrace); err != nil || kind != tt.want {
-			t.Errorf("%v 지난 내보내기 = %q, %v", tt.age, kind, err)
+		age, up, quiet time.Duration
+		want           bool
+	}{
+		{settleGrace, remoteSlack, 0, true},
+		{settleGrace - time.Second, time.Hour, 0, false},
+		{time.Hour, remoteSlack - time.Second, 0, false},
+		{time.Hour, time.Hour, remoteSlack - time.Second, false},
+		{time.Hour, time.Hour, remoteSlack, true},
+	} {
+		c := newSettler(log.New(io.Discard, "", 0))
+		c.since = now.Add(-tt.up)
+		if tt.quiet > 0 {
+			c.quiet[r.Name] = now.Add(-tt.quiet)
 		}
+		s.age = tt.age
+		if got := c.overdue(s, now); got != tt.want {
+			t.Errorf("%+v = %v", tt, got)
+		}
+	}
+	st, _ := openStore(context.Background())
+	before := w.kinds()
+	if state, err := settle(context.Background(), st, r, gitEnv(), s, false); err != nil || state != behind || w.kinds() != before {
+		t.Fatalf("유예 안의 확인 = %v, %v, 기록 %q", state, err, w.kinds())
+	}
+	if state, err := settle(context.Background(), st, r, gitEnv(), s, true); err != nil || state != behind || w.kinds() != before+",export-failed" {
+		t.Fatalf("유예가 지난 확인 = %v, %v, 기록 %q", state, err, w.kinds())
 	}
 	if s.e.Kind != "export-started" || s.e.Detail["reason"] != nil {
 		t.Errorf("읽은 기록이 바뀌었다: %+v", s.e)
@@ -41,6 +63,11 @@ func TestSettleGrace(t *testing.T) {
 	// 확인만 하고 내보내지는 않는다.
 	if got := w.run(r.Export, "git", "for-each-ref"); got != "" {
 		t.Fatalf("확인하다가 내보냈다: %s", got)
+	}
+	// 원본에서 없어진 커밋은 원격의 이력과 견줄 수 없다.
+	w.run(dir, "git", "push", r.Export, "main")
+	if got := inspect(context.Background(), r, gitEnv(), s.e.Ref, strings.Repeat("1", 40)); got != unknown || !lost(context.Background(), r, strings.Repeat("1", 40)) || lost(context.Background(), r, tip) {
+		t.Fatalf("없어진 커밋의 상태 = %v", got)
 	}
 }
 

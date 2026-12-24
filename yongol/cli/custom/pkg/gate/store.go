@@ -22,7 +22,7 @@ type event struct {
 	Detail map[string]any `json:"detail"`
 }
 
-// store는 기록을 남기는 곳이다. unfinished는 저장소, 가지, 원격마다 마지막 내보내기 기록이 export-started인 것이다.
+// store는 기록을 남기는 곳이다. unfinished는 원격의 결과가 적히지 않은 내보내기다.
 type store interface {
 	record(ctx context.Context, e event) error
 	unfinished(ctx context.Context) ([]started, error)
@@ -92,10 +92,13 @@ func (p *postgres) unfinished(ctx context.Context) ([]started, error) {
 	if !made {
 		return nil, nil
 	}
-	rows, err := p.conn.Query(ctx, `SELECT id,extract(epoch FROM clock_timestamp()-at)::float8,kind,repo,ref,old_rev,new_rev,pusher,detail::text FROM (
- SELECT DISTINCT ON (repo,ref,detail->>'remote') * FROM pushman.events
- WHERE kind IN ('export-started','exported','export-failed','export-refused') ORDER BY repo,ref,detail->>'remote',id DESC) last
- WHERE kind='export-started' ORDER BY id`)
+	// 끝은 같은 커밋의 앞선 시작을 모두 닫는다. 시작하기 전에 멈춘 것(준비되지 않음, 자격 없음)은 원격의 결과가 아니어서 닫지 않는다.
+	rows, err := p.conn.Query(ctx, `SELECT DISTINCT ON (repo,ref,detail->>'remote',new_rev)
+ id,extract(epoch FROM clock_timestamp()-at)::float8,kind,repo,ref,old_rev,new_rev,pusher,detail::text FROM pushman.events s
+ WHERE kind='export-started' AND NOT EXISTS (SELECT 1 FROM pushman.events e
+  WHERE e.id>s.id AND e.repo=s.repo AND e.ref=s.ref AND e.new_rev=s.new_rev AND e.detail->>'remote'=s.detail->>'remote'
+  AND (e.kind='exported' OR e.kind='export-refused' AND e.detail->>'reason'=$1 OR e.kind='export-failed' AND e.detail->>'reason' IS DISTINCT FROM $2))
+ ORDER BY repo,ref,detail->>'remote',new_rev,id DESC`, reasonDiverged, reasonNoToken)
 	if err != nil {
 		return nil, failed
 	}

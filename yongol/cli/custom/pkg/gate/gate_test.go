@@ -46,18 +46,21 @@ func (fileStore) close() {}
 // unfinished는 끝이 적히지 않은 내보내기를 읽는다. 시작한 지 오래된 것으로 본다.
 func (f fileStore) unfinished(context.Context) ([]started, error) {
 	data, _ := os.ReadFile(f.path)
-	last := map[string]started{}
+	open := map[string]started{}
 	for i, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		var e event
-		if json.Unmarshal([]byte(line), &e) == nil && strings.HasPrefix(e.Kind, "export") {
-			last[fmt.Sprint(e.Repo, e.Ref, e.Detail["remote"])] = started{int64(i), time.Hour, e}
+		json.Unmarshal([]byte(line), &e)
+		key := fmt.Sprint(e.Repo, e.Ref, e.New, e.Detail["remote"])
+		switch reason := e.Detail["reason"]; {
+		case e.Kind == "export-started":
+			open[key] = started{int64(i), time.Hour, e}
+		case e.Kind == "exported", e.Kind == "export-refused" && reason == reasonDiverged, e.Kind == "export-failed" && reason != reasonNoToken:
+			delete(open, key)
 		}
 	}
 	var out []started
-	for _, s := range last {
-		if s.e.Kind == "export-started" {
-			out = append(out, s)
-		}
+	for _, s := range open {
+		out = append(out, s)
 	}
 	return out, nil
 }
@@ -330,6 +333,56 @@ func TestAccess(t *testing.T) {
 	// 훅은 PushMan이 받은 푸시에서만 돈다.
 	if out, ok := w.try(dir, "known", "git", "push", w.bare("team/app"), "main:direct"); ok {
 		t.Fatalf("SSH를 거치지 않은 푸시: %s", out)
+	}
+}
+
+// 가져오는 쪽이 느려 Git이 끝난 뒤에 남은 출력을 읽어도 끝까지 보낸다.
+func TestSlowFetch(t *testing.T) {
+	w := start(t)
+	dir := w.work("app")
+	blob, seed := make([]byte, 3<<20), uint32(7)
+	for i := range blob { // 압축되지 않는 내용
+		seed = seed*1664525 + 1013904223
+		blob[i] = byte(seed >> 24)
+	}
+	w.commit(dir, map[string]string{"a.bin": string(blob)}, "큰 파일")
+	w.run(dir, "git", "push", w.url("team/app"), "main")
+	want := "want " + strings.TrimSpace(w.run(dir, "git", "rev-parse", "HEAD")) + "\n"
+	raw, _ := os.ReadFile(filepath.Join(w.root, "known"))
+	key, err := ssh.ParsePrivateKey(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetch := func(stop int, pause time.Duration) (int, error) {
+		c, err := ssh.Dial("tcp", "127.0.0.1:"+w.port, &ssh.ClientConfig{User: "git", Auth: []ssh.AuthMethod{ssh.PublicKeys(key)}, HostKeyCallback: ssh.InsecureIgnoreHostKey()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		s, err := c.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		in, _ := s.StdinPipe()
+		out, _ := s.StdoutPipe()
+		if err := s.Start("git-upload-pack 'team/app'"); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(in, "%04x%s00000009done\n", len(want)+4, want)
+		n, _ := io.CopyN(io.Discard, out, int64(stop))
+		time.Sleep(pause)
+		m, _ := io.Copy(io.Discard, out)
+		return int(n + m), s.Wait()
+	}
+	full, err := fetch(1000, 0)
+	if err != nil || full < len(blob) {
+		t.Fatalf("쉬지 않은 가져오기: %d, %v", full, err)
+	}
+	// SSH 창(2MiB)을 채우고 파이프에 조금 남긴 채 멈춘다. 이때 Git은 다 쓰고 끝나 있다. 답의 길이는 몇 바이트 달라질 수 있다.
+	for _, left := range []int{20, 40} {
+		if n, err := fetch(full-(2<<20)-(left<<10), cutWait+2*time.Second); err != nil || n < full-16 {
+			t.Errorf("느린 가져오기(%dKiB 남김): %d/%d, %v", left, n, full, err)
+		}
 	}
 }
 
