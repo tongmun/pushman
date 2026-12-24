@@ -57,13 +57,25 @@ func readRepos() ([]repository, error) {
 		if len(f) == 0 {
 			continue
 		}
-		if len(f) > 2 || !validName(f[0]) || seen[f[0]] {
-			return nil, fmt.Errorf("%w: 저장소 목록 %d행을 해석하지 못했습니다", errSettings, i+1)
+		// 까닭에 그 줄의 내용은 적지 않는다. 비밀번호나 토큰을 잘못 적은 줄일 수 있다.
+		refuse := func(why string) ([]repository, error) {
+			return nil, fmt.Errorf("%w: 저장소 목록 %d행: %s", errSettings, i+1, why)
+		}
+		switch {
+		case len(f) > 2:
+			return refuse("이름과 원격 말고 다른 것이 있습니다")
+		case !validName(f[0]):
+			return refuse("저장소 이름의 형식이 맞지 않습니다")
+		case seen[f[0]]:
+			return refuse("앞에 나온 저장소 이름입니다")
 		}
 		r := repository{Name: f[0], Dir: filepath.Join(data, "repos", filepath.FromSlash(f[0])+".git")}
 		if len(f) == 2 {
-			if withSecret.MatchString(f[1]) || strings.HasPrefix(f[1], "-") {
-				return nil, fmt.Errorf("%w: 저장소 목록 %d행의 원격 주소에 비밀번호나 토큰을 적을 수 없습니다", errSettings, i+1)
+			if withSecret.MatchString(f[1]) {
+				return refuse("원격 주소에 비밀번호나 토큰을 적을 수 없습니다(http·https 주소에는 '@' 앞의 사용자도 적지 않습니다)")
+			}
+			if strings.HasPrefix(f[1], "-") {
+				return refuse("원격 주소가 '-'로 시작할 수 없습니다")
 			}
 			r.Export = f[1]
 		}
@@ -73,7 +85,9 @@ func readRepos() ([]repository, error) {
 	return out, nil
 }
 
-// findRepo는 목록에 있는 저장소를 이름으로 찾는다.
+var errUnlisted = errors.New("저장소 목록에 없는 저장소입니다")
+
+// findRepo는 목록에 있는 저장소를 이름으로 찾는다. 목록에 없으면 errUnlisted다.
 func findRepo(name string) (repository, error) {
 	all, err := readRepos()
 	if err != nil {
@@ -84,7 +98,7 @@ func findRepo(name string) (repository, error) {
 			return r, nil
 		}
 	}
-	return repository{}, fmt.Errorf("저장소 목록에 %q가 없습니다", name)
+	return repository{}, fmt.Errorf("%w: %q", errUnlisted, name)
 }
 
 // prepare는 원본 저장소가 없으면 만들고 두 훅을 지금 실행 파일로 맞춘다. 있는 저장소의 내용은 건드리지 않는다.

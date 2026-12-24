@@ -170,9 +170,13 @@ func (s *server) run(ctx context.Context, pusher, command string, channel ssh.Ch
 		return refuse("git push와 git fetch만 받습니다.")
 	}
 	r, err := findRepo(name)
-	if err != nil {
+	if errors.Is(err, errUnlisted) {
 		s.log.Printf("거절: %s %s (%s) 목록에 없음", verb, name, pusher)
 		return refuse("저장소 목록에 없는 저장소입니다: " + name)
+	}
+	if err != nil {
+		s.log.Printf("거절: %s %s (%s) %v", verb, name, pusher, err)
+		return refuse("저장소 목록을 읽지 못해 받을 수 없습니다. 운영자가 PushMan의 로그를 확인해야 합니다.")
 	}
 	select {
 	case s.slots <- struct{}{}:

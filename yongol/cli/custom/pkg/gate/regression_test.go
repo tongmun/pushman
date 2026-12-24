@@ -68,6 +68,9 @@ type built struct {
 	log    *shared
 	db     *pgx.Conn
 	stopDB func()
+	exe    string
+	env    []string
+	serve  *exec.Cmd
 }
 
 // launch는 실행 파일을 빌드하고 임시 PostgreSQL과 함께 띄운다.
@@ -139,17 +142,24 @@ func launch(t *testing.T) *built {
 	address := free.Addr().String()
 	free.Close()
 	_, b.port, _ = net.SplitHostPort(address)
-	serve := exec.Command(exe, "serve")
-	serve.Dir, serve.Stdout, serve.Stderr = root, b.log, b.log
-	serve.Env = append(base, "PUSHMAN_LISTEN="+address, "PUSHMAN_DATA="+filepath.Join(root, "data"), "PUSHMAN_REPOS="+b.repos,
+	b.exe, b.env = exe, append(base, "PUSHMAN_LISTEN="+address, "PUSHMAN_DATA="+filepath.Join(root, "data"), "PUSHMAN_REPOS="+b.repos,
 		"PUSHMAN_AUTHORIZED_KEYS="+filepath.Join(root, "authorized_keys"), "PUSHMAN_HOST_KEY="+filepath.Join(root, "host"),
 		"PGHOST="+sockets, "PGPORT=5432", "PGUSER=pushman", "PGDATABASE=postgres")
-	if err := serve.Start(); err != nil {
-		t.Fatal(err)
+	b.up()
+	t.Cleanup(func() { b.serve.Process.Kill(); b.serve.Wait() })
+	return b
+}
+
+// up은 serve를 띄우고 SSH와 기록의 표가 준비되기를 기다린다.
+func (b *built) up() {
+	b.t.Helper()
+	b.serve = exec.Command(b.exe, "serve")
+	b.serve.Dir, b.serve.Env, b.serve.Stdout, b.serve.Stderr = b.root, b.env, b.log, b.log
+	if err := b.serve.Start(); err != nil {
+		b.t.Fatal(err)
 	}
-	t.Cleanup(func() { serve.Process.Kill(); serve.Wait() })
-	eventually(t, "SSH 접속과 기록의 표", func() bool {
-		c, err := net.Dial("tcp", address)
+	eventually(b.t, "SSH 접속과 기록의 표", func() bool {
+		c, err := net.Dial("tcp", "127.0.0.1:"+b.port)
 		if err != nil {
 			return false
 		}
@@ -157,7 +167,6 @@ func launch(t *testing.T) *built {
 		var ready bool
 		return b.db.QueryRow(context.Background(), "SELECT to_regclass('pushman.events') IS NOT NULL").Scan(&ready) == nil && ready
 	})
-	return b
 }
 
 // events는 id보다 뒤에 남은 기록을 "종류 가지" 꼴로 잇고, 기록 전체의 글과 마지막 id를 돌려준다.
@@ -507,4 +516,25 @@ func TestRegression(t *testing.T) {
 		}
 		b.run("", "git", "clone", "--quiet", b.url("team/app"), filepath.Join(b.root, "clone"))
 	})
+}
+
+// 목록에 못 읽을 줄이 생기면 모두 막되, 운영자는 로그에서 어느 줄이 왜 그런지 본다. 값은 보이지 않는다.
+func TestBrokenList(t *testing.T) {
+	b := launch(t)
+	token := random(t)
+	if err := os.WriteFile(b.repos, []byte("team/app\nteam/out https://"+token+"@example.org/out.git\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := b.work("app")
+	b.commit(dir, map[string]string{"a.txt": "x\n"}, "처음")
+	out, ok := b.try(dir, "known", "git", "push", b.url("team/app"), "main")
+	if ok || !strings.Contains(out, "저장소 목록을 읽지 못해") {
+		t.Errorf("못 읽을 목록의 푸시: ok=%v\n%s", ok, out)
+	}
+	if log := b.log.String(); !strings.Contains(log, "저장소 목록 2행") || !strings.Contains(log, "비밀번호나 토큰을 적을 수 없습니다") {
+		t.Errorf("서버 기록에 줄과 까닭이 없다:\n%s", log)
+	}
+	if strings.Contains(out+b.log.String(), token) {
+		t.Fatal("거절된 줄의 값이 보인다")
+	}
 }
