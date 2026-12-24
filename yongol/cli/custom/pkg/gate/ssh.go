@@ -191,6 +191,7 @@ func (s *server) run(ctx context.Context, pusher, command string, channel ssh.Ch
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "-c", "pack.threads=1", "-c", "pack.windowMemory=64m", verb, r.Dir)
+	gently(cmd)
 	cmd.Env = gitEnv("PUSHMAN_REPO="+r.Name, "PUSHMAN_PUSHER="+pusher)
 	cmd.Stdout, cmd.Stderr = channel, channel.Stderr()
 	in, err := cmd.StdinPipe()

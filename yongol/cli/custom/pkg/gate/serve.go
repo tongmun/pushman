@@ -42,6 +42,7 @@ func Serve(c tm.Context, _ tm.Backing) error {
 	}
 	logger.Printf("SSH %s, 저장소 %d개", l.Addr(), len(repos))
 	go background(ctx, logger)
+	go settling(ctx, logger)
 	return srv.serve(ctx, l)
 }
 

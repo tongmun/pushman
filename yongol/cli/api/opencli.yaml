@@ -9,6 +9,7 @@ commands:
       PUSHMAN_REPOS의 저장소 목록에 있는 저장소만 받고, 없으면 PUSHMAN_DATA 아래에 bare 저장소로 만든다.
       호스트 키는 PUSHMAN_HOST_KEY의 파일에서 읽는다.
       기록은 PG 환경변수로 지정한 PostgreSQL에 남긴다. 닿지 않는 동안에는 푸시를 받지 않는다.
+      끝을 모르는 내보내기는 뜰 때와 그 뒤 되풀이해 원격을 확인하고 결과를 적는다.
       TONGMUN_CLIENT_URL, TONGMUN_CLIENT_INSTANCE, TONGMUN_CLIENT_CA_FILE, TONGMUN_CLIENT_CERT_FILE, TONGMUN_CLIENT_KEY_FILE을 지정하면 기록을 통문에 발행한다.
     x-tangdown: Serve
   "pushman hook":
@@ -26,7 +27,8 @@ commands:
     summary: 공개할 준비가 된 가지 하나를 저장소 목록에 정한 원격으로 내보낸다.
     description: |
       이 명령을 실행하는 것이 그 한 번의 결정이다. 가지의 끝이 준비되지 않았으면 내보내지 않는다.
-      원격의 가지를 강제로 덮어쓰지 않는다. 태그는 내보내지 않는다.
+      원격의 가지를 강제로 덮어쓰지 않는다. 원격이 이미 그 커밋을 가지면 성공이다. 태그는 내보내지 않는다.
+      앞선 내보내기가 끝을 적지 못했으면 원격을 확인해 그 결과부터 적는다. 원격에 닿지 않으면 내보내지 않는다.
       원격이 https://github.com/ 이면 PUSHMAN_GITHUB_TOKEN_FILE의 개인 토큰으로 인증한다. 파일이 없으면 실패한다.
     args:
       - {name: repo, type: string, required: true, summary: "저장소 목록의 이름"}

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	tm "github.com/tangine/tangine/go/pkg/tangine"
@@ -142,8 +143,16 @@ func gitEnv(extra ...string) []string {
 
 const gitLimit = 8 << 20
 
-// git은 dir에서 Git 명령 하나를 돌려 표준 출력을 돌려준다. 출력은 8MiB까지만 받는다.
+// errCut은 Git이 스스로 끝나지 않고 시간이나 신호로 끊긴 것이다.
+var errCut = errors.New("도중에 끊김")
+
+// git은 dir에서 Git 명령 하나를 돌려 표준 출력을 돌려준다. 출력은 8MiB까지만 받는다. 실패해도 그때까지의 출력을 돌려준다.
 func git(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	return gitHolding(ctx, nil, dir, env, args...)
+}
+
+// gitHolding은 git과 같고, held를 Git과 그 자식에게 물려준다.
+func gitHolding(ctx context.Context, held *os.File, dir string, env []string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", args...)
@@ -152,12 +161,26 @@ func git(ctx context.Context, dir string, env []string, args ...string) ([]byte,
 		env = gitEnv()
 	}
 	cmd.Env = env
+	gently(cmd)
+	if held != nil {
+		cmd.ExtraFiles = []*os.File{held}
+	}
 	var out, fail bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &capped{w: &out, left: gitLimit}, &capped{w: &fail, left: 4096}
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("git %s 실패: %s", args[0], strings.TrimSpace(fail.String()))
+		var exit *exec.ExitError
+		if ctx.Err() != nil || errors.As(err, &exit) && exit.ExitCode() < 0 {
+			return out.Bytes(), fmt.Errorf("git %s 실패: %w", args[0], errCut)
+		}
+		return out.Bytes(), fmt.Errorf("git %s 실패: %s", args[0], strings.TrimSpace(fail.String()))
 	}
 	return out.Bytes(), nil
+}
+
+// gently는 끊을 때 SIGTERM을 먼저 보내게 한다. 바로 죽이면 Git이 잠금 파일을 남겨 그 가지에 다시 쓰지 못한다.
+func gently(cmd *exec.Cmd) {
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 5 * time.Second
 }
 
 // capped는 정한 크기까지만 쓰고 나머지는 버린다.

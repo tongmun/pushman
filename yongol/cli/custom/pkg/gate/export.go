@@ -1,13 +1,17 @@
 package gate
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"regexp"
 	"strings"
+	"syscall"
+	"time"
 
 	tm "github.com/tangine/tangine/go/pkg/tangine"
 )
@@ -25,7 +29,9 @@ func Export(c tm.Context, b tm.Backing) error {
 	if err != nil {
 		return err
 	}
-	return export(tm.GoContext(c), name, branch, os.Stdout)
+	ctx, cancel := signal.NotifyContext(tm.GoContext(c), syscall.SIGTERM)
+	defer cancel()
+	return export(ctx, name, branch, os.Stdout)
 }
 
 func export(ctx context.Context, name, branch string, out io.Writer) error {
@@ -50,40 +56,119 @@ func export(ctx context.Context, name, branch string, out io.Writer) error {
 		return errors.New("기록을 남길 수 없어 내보내지 않았습니다")
 	}
 	defer st.close()
+	// 원격의 상태는 이 저장소의 앞선 내보내기가 모두 끝난 뒤에 본다. 죽은 PushMan이 남긴 푸시도 기다린다.
+	lock, err := holdExport(ctx, r.Dir, exportWait)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	env, noToken := exportEnv(r.Export)
+	open, err := st.unfinished(ctx)
+	if err != nil {
+		return errors.New("기록을 읽을 수 없어 내보내지 않았습니다")
+	}
+	for _, s := range open {
+		if !s.of(r) || s.e.Ref != ref {
+			continue
+		}
+		kind := ""
+		if noToken == nil {
+			if kind, err = settle(ctx, st, r, env, s, 0); err != nil {
+				return err
+			}
+		}
+		if kind == "" {
+			fmt.Fprintf(out, "%s %s: 앞선 내보내기(%.12s)의 결과를 아직 모릅니다. 원격의 주소와 자격을 확인하세요. 원격에 닿으면 다시 확인합니다.\n", name, branch, s.e.New)
+			return errors.New("내보내지 않았습니다")
+		}
+		if kind == "exported" && s.e.New == tip {
+			fmt.Fprintf(out, "%s %s: %.12s까지 %s에 이미 나가 있습니다.\n", name, branch, tip, r.Export)
+			return nil
+		}
+	}
+	return ship(ctx, st, r, lock, env, noToken, branch, tip, out)
+}
+
+// exportWait는 같은 저장소의 앞선 내보내기를 기다리는 시간이다.
+const exportWait = 30 * time.Second
+
+// ship은 가지의 끝을 판정해 내보내고 기록한다. 원격에 나갔는지 모르면 끝을 적지 않는다. settling이 원격을 보고 적는다.
+func ship(ctx context.Context, st store, r repository, lock *os.File, env []string, noToken error, branch, tip string, out io.Writer) error {
+	name, ref := r.Name, "refs/heads/"+branch
 	ready, problems, marks := judge(ctx, r.Dir, nil, tip, r.Name)
 	detail := map[string]any{"remote": r.Export, "problems": problems, "versions": marks}
+	// 끊으라는 신호가 와도 이미 정해진 결과는 적는다.
+	finish := func(kind, reason string) error {
+		if reason != "" {
+			detail["reason"] = reason
+		}
+		return st.record(context.WithoutCancel(ctx), event{kind, name, ref, "", tip, "", detail})
+	}
 	if !ready {
 		fmt.Fprintf(out, "%s %s: 아직 GitHub에 공개할 상태가 아니어서 내보내지 않았습니다.\n", name, branch)
 		for _, p := range problems {
 			fmt.Fprintf(out, "  - %s\n", p)
 		}
-		if err := st.record(ctx, event{"export-refused", r.Name, ref, "", tip, "", detail}); err != nil {
+		if err := finish("export-refused", ""); err != nil {
 			return err
 		}
 		return errors.New("내보내지 않았습니다")
 	}
-	env, err := exportEnv(r.Export)
-	if err != nil {
-		detail["reason"] = "자격 없음"
-		st.record(ctx, event{"export-failed", r.Name, ref, "", tip, "", detail})
+	if noToken != nil {
+		finish("export-failed", "자격 없음")
 		fmt.Fprintf(out, "%s %s: 내보내지 못했습니다. GitHub 자격이 없습니다(PUSHMAN_GITHUB_TOKEN_FILE이 가리키는 파일).\n", name, branch)
-		return err
+		return noToken
 	}
-	if err := st.record(ctx, event{"export-started", r.Name, ref, "", tip, "", detail}); err != nil {
+	if err := st.record(ctx, event{"export-started", name, ref, "", tip, "", detail}); err != nil {
 		return errors.New("기록을 남길 수 없어 내보내지 않았습니다")
 	}
-	if _, err := git(ctx, r.Dir, env, "push", "--porcelain", r.Export, tip+":"+ref); err != nil {
-		detail["reason"] = "푸시 실패"
-		st.record(ctx, event{"export-failed", r.Name, ref, "", tip, "", detail})
-		fmt.Fprintf(out, "%s %s: 내보내지 못했습니다. 원격의 주소, 자격의 권한, 원격에만 있는 커밋을 확인하세요.\n", name, branch)
-		return errors.New("내보내지 못했습니다")
+	state, sent := inspect(ctx, r, env, ref, tip), false
+	if state == behind {
+		sent = true
+		report, err := gitHolding(ctx, lock, r.Dir, env, "push", "--porcelain", r.Export, tip+":"+ref)
+		switch {
+		case err == nil:
+			state = arrived
+		case errors.Is(err, errCut):
+			state = unknown
+		default:
+			state = inspect(ctx, r, env, ref, tip)
+			if state == behind && !refusedPush(report) {
+				state = unknown // 보내던 연결이 끊겼으면 원격이 마저 처리하고 있을 수 있다.
+			}
+		}
 	}
-	if err := st.record(ctx, event{"exported", r.Name, ref, "", tip, "", detail}); err != nil {
-		fmt.Fprintf(out, "%s %s: 내보냈지만 결과 기록을 남기지 못했습니다.\n", name, branch)
-		return err
+	switch {
+	case state == arrived:
+		if err := finish("exported", ""); err != nil {
+			fmt.Fprintf(out, "%s %s: 내보냈지만 결과 기록을 남기지 못했습니다. 기록은 나중에 원격을 확인해 바로잡습니다.\n", name, branch)
+			return err
+		}
+		if !sent {
+			fmt.Fprintf(out, "%s %s: %.12s까지 %s에 이미 나가 있습니다.\n", name, branch, tip, r.Export)
+			return nil
+		}
+		fmt.Fprintf(out, "%s %s: %.12s까지 %s(으)로 내보냈습니다(판 %s).\n", name, branch, tip, r.Export, marks[0].Version)
+		return nil
+	case state == diverged:
+		finish("export-refused", reasonDiverged)
+		fmt.Fprintf(out, "%s %s: 원격에만 있는 커밋이 있어 내보내지 않았습니다. 강제로 덮어쓰지 않습니다.\n", name, branch)
+		return errors.New("내보내지 않았습니다")
+	case state == unknown && sent:
+		fmt.Fprintf(out, "%s %s: 내보냈는지 아직 모릅니다. 원격의 주소와 자격의 권한을 확인하세요. 원격을 다시 확인해 결과를 기록합니다.\n", name, branch)
+		return errors.New("내보내기의 결과를 모릅니다")
+	case state == unknown:
+		finish("export-failed", "원격 확인 실패")
+	default:
+		finish("export-failed", "푸시 실패")
 	}
-	fmt.Fprintf(out, "%s %s: %s까지 %s(으)로 내보냈습니다(판 %s).\n", name, branch, tip[:12], r.Export, marks[0].Version)
-	return nil
+	fmt.Fprintf(out, "%s %s: 내보내지 못했습니다. 원격의 주소, 자격의 권한, 원격에만 있는 커밋을 확인하세요.\n", name, branch)
+	return errors.New("내보내지 못했습니다")
+}
+
+// refusedPush는 porcelain 출력에 원격이나 Git이 그 가지를 거절했다는 줄이 있는지 본다.
+func refusedPush(report []byte) bool {
+	return bytes.HasPrefix(report, []byte("!\t")) || bytes.Contains(report, []byte("\n!\t"))
 }
 
 // tokenHost는 개인 토큰을 보내는 단 하나의 상대다. 다른 주소로 내보낼 때는 토큰을 쓰지 않는다.

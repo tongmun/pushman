@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	tm "github.com/tangine/tangine/go/pkg/tangine"
 	"golang.org/x/crypto/ssh"
@@ -41,6 +42,25 @@ func (f fileStore) record(_ context.Context, e event) error {
 	return err
 }
 func (fileStore) close() {}
+
+// unfinished는 끝이 적히지 않은 내보내기를 읽는다. 시작한 지 오래된 것으로 본다.
+func (f fileStore) unfinished(context.Context) ([]started, error) {
+	data, _ := os.ReadFile(f.path)
+	last := map[string]started{}
+	for i, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var e event
+		if json.Unmarshal([]byte(line), &e) == nil && strings.HasPrefix(e.Kind, "export") {
+			last[fmt.Sprint(e.Repo, e.Ref, e.Detail["remote"])] = started{int64(i), time.Hour, e}
+		}
+	}
+	var out []started
+	for _, s := range last {
+		if s.e.Kind == "export-started" {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
 
 func useFileStore() {
 	openStore = func(context.Context) (store, error) {

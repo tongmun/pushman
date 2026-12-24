@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// event는 기록 한 건이다. Kind는 received, rejected, ready, not-ready, exported, export-refused, export-failed 중 하나다.
+// event는 기록 한 건이다. Kind는 received, rejected, ready, not-ready, export-started, exported, export-refused, export-failed 중 하나다.
 // Detail에는 값이 아닌 것만 담는다(파일, 줄, 기준, 문제 목록).
 type event struct {
 	Kind   string         `json:"kind"`
@@ -22,9 +22,10 @@ type event struct {
 	Detail map[string]any `json:"detail"`
 }
 
-// store는 기록을 남기는 곳이다.
+// store는 기록을 남기는 곳이다. unfinished는 저장소, 가지, 원격마다 마지막 내보내기 기록이 export-started인 것이다.
 type store interface {
 	record(ctx context.Context, e event) error
+	unfinished(ctx context.Context) ([]started, error)
 	close()
 }
 
@@ -78,6 +79,42 @@ func (p *postgres) record(ctx context.Context, e event) error {
 		return errors.New("기록을 남기지 못했습니다")
 	}
 	return nil
+}
+
+func (p *postgres) unfinished(ctx context.Context) ([]started, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	failed := errors.New("기록을 읽지 못했습니다")
+	var made bool
+	if err := p.conn.QueryRow(ctx, `SELECT to_regclass('pushman.events') IS NOT NULL`).Scan(&made); err != nil {
+		return nil, failed
+	}
+	if !made {
+		return nil, nil
+	}
+	rows, err := p.conn.Query(ctx, `SELECT id,extract(epoch FROM clock_timestamp()-at)::float8,kind,repo,ref,old_rev,new_rev,pusher,detail::text FROM (
+ SELECT DISTINCT ON (repo,ref,detail->>'remote') * FROM pushman.events
+ WHERE kind IN ('export-started','exported','export-failed','export-refused') ORDER BY repo,ref,detail->>'remote',id DESC) last
+ WHERE kind='export-started' ORDER BY id`)
+	if err != nil {
+		return nil, failed
+	}
+	defer rows.Close()
+	var out []started
+	for rows.Next() {
+		var s started
+		var age float64
+		var detail string
+		if err := rows.Scan(&s.id, &age, &s.e.Kind, &s.e.Repo, &s.e.Ref, &s.e.Old, &s.e.New, &s.e.Pusher, &detail); err != nil || json.Unmarshal([]byte(detail), &s.e.Detail) != nil {
+			return nil, failed
+		}
+		s.age = time.Duration(age * float64(time.Second))
+		out = append(out, s)
+	}
+	if rows.Err() != nil {
+		return nil, failed
+	}
+	return out, nil
 }
 
 func (p *postgres) close() {
