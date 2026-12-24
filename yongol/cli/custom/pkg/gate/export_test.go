@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -253,4 +254,92 @@ func TestExportRecovery(t *testing.T) {
 		b.up()
 		eventually(t, "다시 닿은 뒤의 기록", func() bool { return strings.HasSuffix(o.kinds(), "export-started,exported") })
 	})
+}
+
+func TestShutdown(t *testing.T) {
+	b := launch(t)
+	ended := func(t *testing.T) {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() { done <- b.serve.Wait() }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("serve의 끝: %v", err)
+			}
+		case <-time.After(25 * time.Second):
+			t.Error("serve가 내려가지 않는다")
+		}
+	}
+
+	t.Run("받던 푸시", func(t *testing.T) {
+		b.world.t = t
+		dir := b.work("app")
+		b.commit(dir, map[string]string{"a.txt": "x\n"}, "처음")
+		// 기록의 표를 잠가 post-receive를 멈춘다.
+		tx, err := b.db.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.Background())
+		if _, err := tx.Exec(context.Background(), "LOCK TABLE pushman.events IN EXCLUSIVE MODE"); err != nil {
+			t.Fatal(err)
+		}
+		type result struct {
+			out string
+			ok  bool
+		}
+		pushed := make(chan result, 1)
+		go func() {
+			out, ok := b.try(dir, "known", "git", "push", b.url("team/app"), "main")
+			pushed <- result{out, ok}
+		}()
+		eventually(t, "가지가 바뀜", func() bool {
+			_, ok := b.try(b.bare("team/app"), "known", "git", "rev-parse", "--verify", "--quiet", "refs/heads/main")
+			return ok
+		})
+		b.serve.Process.Signal(syscall.SIGTERM)
+		time.Sleep(500 * time.Millisecond)
+		if out, ok := b.try(dir, "known", "git", "ls-remote", b.url("team/app")); ok {
+			t.Errorf("내려가는 중에 새 접속을 받았다:\n%s", out)
+		}
+		tx.Rollback(context.Background())
+		if r := <-pushed; !r.ok || !strings.Contains(r.out, "main을(를) 받았습니다") {
+			t.Errorf("받던 푸시: ok=%v\n%s", r.ok, r.out)
+		}
+		ended(t)
+		if kinds, _, _ := b.events(0); kinds != "received refs/heads/main,not-ready refs/heads/main" {
+			t.Errorf("기록 = %q", kinds)
+		}
+		b.up()
+	})
+
+	t.Run("도는 내보내기", func(t *testing.T) {
+		o := b.outlet(t, "leaving")
+		release := o.stall("post-receive", "0")
+		cmd, out := o.export()
+		eventually(t, "원격의 훅", func() bool { return o.pushes() == 1 })
+		b.serve.Process.Signal(syscall.SIGTERM)
+		time.Sleep(500 * time.Millisecond)
+		// 파드의 첫 프로세스가 먼저 끝나면 내보내기도 함께 죽는다.
+		if b.serve.Process.Signal(syscall.Signal(0)) != nil || strings.Contains(state(b.serve.Process.Pid), "Z") {
+			t.Error("내보내기가 도는데 serve가 먼저 끝났다")
+		}
+		release()
+		if err := cmd.Wait(); err != nil || o.kinds() != "export-started,exported" {
+			t.Errorf("도는 내보내기: %v, 기록 %q\n%s", err, o.kinds(), out)
+		}
+		ended(t)
+		b.up()
+	})
+}
+
+// state는 프로세스의 상태 글자다. Z는 끝났지만 거두지 않은 것이다.
+func state(pid int) string {
+	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return "Z"
+	}
+	_, after, _ := strings.Cut(string(data), ") ")
+	return strings.SplitN(after, " ", 2)[0]
 }

@@ -10,6 +10,9 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/signal"
+	"runtime"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,7 +23,8 @@ import (
 // Serve는 SSH로 푸시를 받는다. 기록의 표를 만들고, 통문 연결이 설정돼 있으면 기록을 통문에 발행한다.
 // PostgreSQL이나 통문에 닿지 않아도 SSH는 뜬다. 그동안 푸시는 들어오는 문에서 "기록할 수 없음"으로 거절된다.
 func Serve(c tm.Context, _ tm.Backing) error {
-	ctx, cancel := context.WithCancel(tm.GoContext(c))
+	// Kubernetes는 파드를 내릴 때 SIGTERM을 보낸다.
+	ctx, cancel := signal.NotifyContext(tm.GoContext(c), syscall.SIGTERM)
 	defer cancel()
 	logger := log.New(os.Stderr, "pushman: ", log.LstdFlags)
 	repos, err := readRepos()
@@ -43,7 +47,14 @@ func Serve(c tm.Context, _ tm.Backing) error {
 	logger.Printf("SSH %s, 저장소 %d개", l.Addr(), len(repos))
 	go background(ctx, logger)
 	go settling(ctx, logger)
-	return srv.serve(ctx, l)
+	// 파드 안에서 따로 실행한 내보내기는 이 프로세스가 끝나면 함께 죽는다. 받던 푸시와 나란히 기다린다.
+	exports := make(chan []*os.File, 1)
+	go func() { <-ctx.Done(); exports <- finishExports(drainLimit, logger) }()
+	if err := srv.serve(ctx, l); err != nil {
+		return err
+	}
+	runtime.KeepAlive(<-exports)
+	return nil
 }
 
 // background는 기록의 표를 만들고 통문 발행을 돈다. 실패하면 30초 뒤 다시 한다.

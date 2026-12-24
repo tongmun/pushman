@@ -2,8 +2,12 @@ package gate
 
 import (
 	"context"
+	"io"
+	"log"
+	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -64,4 +68,49 @@ func TestHoldExport(t *testing.T) {
 		t.Fatalf("자식이 끝난 뒤의 잠금: %v", err)
 	}
 	again.Close()
+}
+
+// 멈춰 있는 상대는 정한 시간까지만 기다리고, 끊은 뒤에 Git의 잠금 파일이 남지 않는다.
+func TestDrainLimit(t *testing.T) {
+	w := start(t)
+	srv, err := newServer(filepath.Join(w.root, "host"), filepath.Join(w.root, "authorized_keys"), log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.limit = 300 * time.Millisecond
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, port, _ := net.SplitHostPort(l.Addr().String())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ended := make(chan error, 1)
+	go func() { ended <- srv.serve(ctx, l) }()
+
+	args := append(strings.Fields(w.sshCommand("known")), "-p", port, "git@127.0.0.1", "git-receive-pack '/team/app.git'")
+	client := exec.Command(args[0], args[1:]...)
+	in, _ := client.StdinPipe()
+	defer in.Close()
+	out, _ := client.StdoutPipe()
+	if err := client.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer client.Wait()
+	defer client.Process.Kill()
+	if _, err := io.ReadFull(out, make([]byte, 4)); err != nil {
+		t.Fatalf("receive-pack이 시작하지 않았다: %v", err)
+	}
+	cancel()
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("멈춘 상대를 끝없이 기다린다")
+	}
+	if left, _ := filepath.Glob(filepath.Join(w.bare("team/app"), "*.lock")); len(left) != 0 {
+		t.Fatalf("남은 잠금 파일: %v", left)
+	}
 }

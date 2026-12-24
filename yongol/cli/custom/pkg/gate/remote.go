@@ -237,3 +237,28 @@ func settleOne(ctx context.Context, st store, r repository, s started) (string, 
 	}
 	return "", nil
 }
+
+// finishExports는 내려갈 때 도는 내보내기가 끝나기를 limit까지 기다린다.
+// 새 내보내기가 시작되지 않게 잠근 채로 돌려준다. 잠금은 프로세스가 끝날 때 풀린다.
+func finishExports(limit time.Duration, logger *log.Logger) (held []*os.File) {
+	repos, err := readRepos()
+	if err != nil {
+		return nil
+	}
+	end := time.Now().Add(limit)
+	for _, r := range repos {
+		if r.Export == "" {
+			continue
+		}
+		if _, err := os.Stat(r.Dir); err != nil {
+			continue
+		}
+		lock, err := holdExport(context.Background(), r.Dir, time.Until(end))
+		if err != nil {
+			logger.Printf("내보내기를 기다리지 못하고 내려갑니다: %s. 다시 뜨면 원격에서 확인합니다", r.Name)
+			continue
+		}
+		held = append(held, lock)
+	}
+	return held
+}

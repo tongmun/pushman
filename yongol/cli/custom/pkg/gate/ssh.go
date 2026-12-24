@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -20,7 +21,57 @@ import (
 type server struct {
 	config *ssh.ServerConfig
 	slots  chan struct{} // 동시에 도는 Git 수의 상한
+	limit  time.Duration // 내려갈 때 도는 명령을 기다리는 시간
 	log    *log.Logger
+
+	mu      sync.Mutex
+	closing bool           // 내려가는 중이라 새 명령을 받지 않는다
+	active  sync.WaitGroup // 종료 코드까지 보내지 않은 명령
+}
+
+// drainLimit은 내려갈 때 받던 푸시와 내보내기를 기다리는 시간이다. Kubernetes가 기본으로 주는 30초보다 짧아야 한다.
+const drainLimit = 20 * time.Second
+
+// enter는 명령 하나를 시작해도 되는지 보고, 되면 센다.
+func (s *server) enter() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closing {
+		s.active.Add(1)
+	}
+	return !s.closing
+}
+
+// leave는 채널을 닫고 상대도 닫기를 잠깐 기다린다. 바로 내려가면 종료 코드가 전해지지 않을 수 있다.
+func (s *server) leave(channel ssh.Channel, reqs <-chan *ssh.Request) {
+	defer s.active.Done()
+	channel.Close()
+	gone := make(chan struct{})
+	go func() { ssh.DiscardRequests(reqs); close(gone) }()
+	select {
+	case <-gone:
+	case <-time.After(time.Second):
+	}
+}
+
+// drain은 새 명령을 막고 도는 명령이 끝나기를 기다린다. limit이 지나면 abort로 끊고 정리할 틈을 준다.
+func (s *server) drain(abort func()) {
+	s.mu.Lock()
+	s.closing = true
+	s.mu.Unlock()
+	done := make(chan struct{})
+	go func() { s.active.Wait(); close(done) }()
+	select {
+	case <-done:
+		return
+	case <-time.After(s.limit):
+	}
+	s.log.Printf("끝나지 않은 푸시나 가져오기를 끊습니다")
+	abort()
+	select {
+	case <-done:
+	case <-time.After(6 * time.Second):
+	}
 }
 
 // authorized는 공개 키 목록 파일(PUSHMAN_AUTHORIZED_KEYS)에서 key를 찾아 그 줄의 설명을 돌려준다.
@@ -75,20 +126,24 @@ func newServer(hostKey, keys string, logger *log.Logger) (*server, error) {
 		},
 	}
 	config.AddHostKey(signer)
-	return &server{config: config, slots: make(chan struct{}, 4), log: logger}, nil
+	return &server{config: config, slots: make(chan struct{}, 4), limit: drainLimit, log: logger}, nil
 }
 
+// serve는 ctx가 끝날 때까지 접속을 받는다. 끝나면 더 받지 않고, 도는 푸시와 가져오기는 마치게 둔다.
 func (s *server) serve(ctx context.Context, l net.Listener) error {
+	work, abort := context.WithCancel(context.WithoutCancel(ctx))
+	defer abort()
 	go func() { <-ctx.Done(); l.Close() }()
 	for {
 		nc, err := l.Accept()
 		if err != nil {
 			if ctx.Err() != nil {
+				s.drain(abort)
 				return nil
 			}
 			return err
 		}
-		go s.connection(ctx, nc)
+		go s.connection(work, nc)
 	}
 }
 
@@ -126,6 +181,12 @@ func (s *server) session(ctx context.Context, pusher string, channel ssh.Channel
 				return
 			}
 			req.Reply(true, nil)
+			if !s.enter() {
+				fmt.Fprint(channel.Stderr(), "PushMan: 서버가 내려가는 중입니다.\n")
+				channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{1}))
+				return
+			}
+			defer s.leave(channel, reqs)
 			code := s.run(ctx, pusher, payload.Command, channel)
 			channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{uint32(code)}))
 			return
