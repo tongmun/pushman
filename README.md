@@ -269,6 +269,7 @@ kubectl -n pushman create configmap pushman-access --from-file=authorized_keys=<
 
 - 파드는 하나만 돈다. 원본 저장소를 한 번에 한 파드만 쓰는 저장소 요청(ReadWriteOnce)에 두기 때문이다. 파드가 다른 노드에서 다시 떠도 저장소와 기록은 남는다.
 - PostgreSQL에 닿지 않아도 SSH는 뜨고 `git fetch`는 된다. 푸시는 "기록을 남길 수 없습니다"로 거절된다.
+- 내려갈 때는 새 명령을 받지 않고, 받던 푸시와 도는 내보내기를 20초까지 기다린다. 그래서 `terminationGracePeriodSeconds`를 30초보다 줄이지 않는다.
 - 동시에 도는 Git은 4개까지다. 그 이상은 기다린다.
 - **백업은 없다.** 저장소 요청과 PostgreSQL을 잃으면 원본 저장소와 기록이 사라진다.
 - 가지 지우기와 강제 푸시는 Git의 기본값대로 받는다.

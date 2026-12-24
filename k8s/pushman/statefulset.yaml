@@ -23,6 +23,8 @@ spec:
         app.kubernetes.io/name: pushman
     spec:
       automountServiceAccountToken: false
+      # 내려갈 때 받던 푸시와 도는 내보내기를 20초까지 기다리고, 넘으면 끊고 정리한다. 30초보다 줄이지 않는다.
+      terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
