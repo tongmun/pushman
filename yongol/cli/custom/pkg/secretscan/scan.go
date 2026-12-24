@@ -99,6 +99,9 @@ var (
 	keyBody = regexp.MustCompile(`[A-Za-z0-9+/]{32,}`)
 	slot    = regexp.MustCompile("(?i)(?:password|passwd|pwd|secret|token|api[_-]?key)[\"'`]?\\s*(=>|:=|=|:)\\s*")
 	address = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@"'<>]+:([^\s/@"'<>]+)@`)
+	keyMeta = regexp.MustCompile(`^\s*[A-Za-z][A-Za-z-]*: `)
+	lineKey = regexp.MustCompile(`^\s*(?:export\s+|-\s+)?["']?[A-Za-z0-9_.-]+["']?\s*$`)
+	wide    = regexp.MustCompile(`(?:[\t\r -~]\x00){4,}`)
 	config  = regexp.MustCompile(`(?i)(?:^|/)(?:\.env[^/]*|[^/]*\.(?:env|properties|ini|cfg|conf|ya?ml))$`)
 )
 
@@ -115,6 +118,11 @@ func (s *Scanner) Scan(path string, lines []Line) []Finding {
 		out = append(out, Finding{n, rule})
 	}
 	plain := config.MatchString(path)
+	clean := make([]Line, len(lines))
+	for i, line := range lines {
+		clean[i] = Line{line.Number, narrow(line.Text)}
+	}
+	lines = clean
 	for i, line := range lines {
 		text := line.Text
 		for _, shape := range shapes {
@@ -142,12 +150,22 @@ func (s *Scanner) Scan(path string, lines []Line) []Finding {
 	return out
 }
 
+// narrow는 윈도우에서 만든 글을 다른 글과 같게 본다. UTF-16으로 적힌 영문의 NUL과 줄 끝의 CR을 뺀다.
+func narrow(text string) string {
+	if strings.IndexByte(text, 0) >= 0 {
+		text = wide.ReplaceAllStringFunc(text, func(run string) string { return strings.ReplaceAll(run, "\x00", "") })
+	}
+	return strings.TrimRight(text, "\r\x00")
+}
+
 // keyFollows는 머리말 뒤에 키 본문이 이어지는지 본다. 같은 줄의 나머지와 바로 다음 세 줄까지 본다.
+// 암호를 건 PEM과 PGP 키는 본문 앞에 "이름: 값" 줄들과 빈 줄이 온다. 그 줄은 세지 않는다.
 // 머리말만 적은 설명글은 걸리지 않는다.
 func (s *Scanner) keyFollows(rest string, next []Line, number int) bool {
 	if keyBody.MatchString(rest) {
 		return true
 	}
+	meta := false
 	for _, line := range next {
 		if line.Number > number+3 {
 			break
@@ -155,16 +173,23 @@ func (s *Scanner) keyFollows(rest string, next []Line, number int) bool {
 		if keyBody.MatchString(line.Text) {
 			return true
 		}
+		was := meta
+		if meta = keyMeta.MatchString(line.Text); meta || (was && strings.TrimSpace(line.Text) == "") {
+			number++
+		}
 	}
 	return false
 }
+
+// valueLimit은 값 하나에서 보는 길이다. 긴 줄에 자리가 되풀이돼도 걸리는 시간이 줄 길이에 비례하게 한다.
+const valueLimit = 4 << 10
 
 // slotValues는 비밀번호 자리에 직접 적힌 값들이다. 따옴표로 묶은 값은 어느 파일에서나 읽는다.
 // 따옴표 없는 값은 설정 파일(plain)이거나 대문자 환경변수 꼴(NAME=값)일 때만 읽는다.
 func slotValues(text string, plain bool) []string {
 	var out []string
-	for _, m := range slot.FindAllStringSubmatchIndex(text, -1) {
-		op, rest := text[m[2]:m[3]], text[m[1]:]
+	for i, m := range slot.FindAllStringSubmatchIndex(text, -1) {
+		op, rest := text[m[2]:m[3]], text[m[1]:min(len(text), m[1]+valueLimit)]
 		if rest == "" || (op == "=" && rest[0] == '=') || (op == ":" && rest[0] == ':') {
 			continue
 		}
@@ -173,8 +198,14 @@ func slotValues(text string, plain bool) []string {
 			continue
 		}
 		bare := rest
-		if cut := strings.IndexAny(bare, " \t;&|)\"',"); cut >= 0 {
-			if strings.TrimSpace(strings.SplitN(bare[cut:], "#", 2)[0]) != "" && !envName(text[:m[2]]) {
+		whole, ok := "", false
+		if plain && i == 0 {
+			whole, ok = wholeValue(text[:m[2]], rest)
+		}
+		if ok {
+			bare = whole // 설정 파일에서 줄 전체가 이름과 값이면 문장 부호도 값이다
+		} else if cut := strings.IndexAny(bare, " \t;&|)\"',"); cut >= 0 {
+			if after := strings.TrimLeft(bare[cut:], " \t"); after != "" && after[0] != '#' && !envName(text[:m[2]]) {
 				continue // 값 뒤에 글이 더 있으면 한 낱말의 값이 아니다
 			}
 			bare = bare[:cut]
@@ -187,6 +218,19 @@ func slotValues(text string, plain bool) []string {
 		}
 	}
 	return out
+}
+
+// wholeValue는 줄이 "이름 = 값"뿐일 때 공백 앞까지의 값이다. 뒤에는 설명만 올 수 있다.
+// 묶음, 함수 호출, 주소는 부호가 값의 일부가 아닐 수 있어 뺀다.
+func wholeValue(before, rest string) (string, bool) {
+	value, after := rest, ""
+	if cut := strings.IndexAny(rest, " \t"); cut >= 0 {
+		value, after = rest[:cut], strings.TrimSpace(rest[cut:])
+	}
+	if !lineKey.MatchString(before) || (after != "" && after[0] != '#') || strings.IndexAny(value, "[{;&|)\"',") == 0 || strings.Contains(value, "(") || strings.Contains(value, "://") {
+		return "", false
+	}
+	return strings.TrimRight(value, ",;"), true
 }
 
 // quoted는 여는 따옴표 다음부터 닫는 따옴표 전까지다. 닫는 따옴표가 없으면 줄 끝까지다.

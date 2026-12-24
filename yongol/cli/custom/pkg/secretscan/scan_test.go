@@ -16,6 +16,9 @@ var (
 	sample = Examples()[0]
 )
 
+// wideText는 영문을 UTF-16LE로 적은 것이다.
+func wideText(s string) string { return strings.Join(append(strings.Split(s, ""), ""), "\x00") }
+
 func rules(path string, text ...string) string {
 	var lines []Line
 	for i, t := range text {
@@ -58,6 +61,9 @@ func TestScan(t *testing.T) {
 		{"개인 키", "id", []string{begin, body}, "private-key"},
 		{"개인 키 한 줄", "a.json", []string{join(`{"key": "`, begin, `\n`, body, `"}`)}, "private-key"},
 		{"개인 키 머리말만", "a.md", []string{join("머리말은 `", begin, "` 꼴이다"), "다음 줄"}, ""},
+		{"암호를 건 개인 키", "id", []string{join("-----BEGIN ", "RSA PRIVATE", " KEY-----"), "Proc-Type: 4,ENCRYPTED", "DEK-Info: DES-EDE3-CBC,0123456789ABCDEF", "", body}, "private-key"},
+		{"PGP 개인 키", "a.asc", []string{join("-----BEGIN PGP ", "PRIVATE", " KEY BLOCK-----"), "Version: GnuPG v2", "Comment: x", "Comment: y", "", body}, "private-key"},
+		{"개인 키 머리말과 먼 본문", "a.md", []string{begin, "설명", "", "설명", body}, ""},
 		{"공개 키", "a.pem", []string{"-----BEGIN PUBLIC KEY-----", body}, ""},
 
 		{"따옴표 값", "a.go", []string{join(word, ` := "`, fake, `"`)}, "password-value"},
@@ -84,6 +90,20 @@ func TestScan(t *testing.T) {
 		{"YAML 파일 경로", "a.yml", []string{join("token: /run/secrets/token1")}, ""},
 		{"셸 환경변수", "run.sh", []string{join("PG", "PASSWORD=", fake, " psql -w")}, "password-value"},
 		{"셸 명령 치환", "run.sh", []string{"TOKEN=$(cat /run/token1)"}, ""},
+		{"env 값의 쉼표", ".env", []string{join("db_", word, "=a1,", fake)}, "password-value"},
+		{"env 값의 부호", ".env", []string{join("export DB_PASSWORD=a1;b&", fake, " # 운영")}, "password-value"},
+		{"YAML 값의 부호", "a.yaml", []string{join("  - ", word, ": a1|", fake)}, "password-value"},
+		{"설정 파일의 함수 호출", "a.properties", []string{join(word, "=ENC(", fake, ")")}, ""},
+		{"설정 파일의 주소", "a.yaml", []string{"token: https://example.org/a1?b=2&c=3"}, ""},
+		{"설정 파일의 묶음", "a.yaml", []string{"token: [abc1,def23456]"}, ""},
+		{"주소 속 빈 값", "a.properties", []string{join("url=jdbc:x://h;", word, "=;user=longname1")}, ""},
+		{"CRLF env", ".env", []string{join("DB_PASSWORD=", fake, "\r")}, "password-value"},
+		{"CRLF YAML", "a.yaml", []string{join(word, ": ", fake, "\r")}, "password-value"},
+		{"CRLF 예시 값", ".env", []string{join("DB_PASSWORD=", sample, "\r")}, ""},
+		{"UTF-16LE env", ".env", []string{"\xff\xfe" + wideText(join("DB_PASSWORD=", fake, "\r")), "\x00"}, "password-value"},
+		{"UTF-16BE env", ".env", []string{"\xfe\xff\x00" + strings.TrimSuffix(wideText(join("DB_PASSWORD=", fake, "\r")), "\x00") + "\x00"}, "password-value"},
+		{"UTF-16 토큰", "a.txt", []string{"\x00" + wideText(join("gh", "p_", strings.Repeat("a", 36)))}, "github-token"},
+		{"NUL로 나뉜 이진 자료", "a.bin", []string{join(word, "\x00=\x00\"\x00", fake, "\x00\"")}, ""},
 		{"코드의 소문자 대입", "a.py", []string{join(word, "=", fake)}, ""},
 
 		{"주소의 비밀번호", "a.md", []string{join("postgres://app:", fake, "@db.example:5432/app")}, "url-password"},

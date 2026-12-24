@@ -452,6 +452,9 @@ func TestReadRepos(t *testing.T) {
 		{"a\na\n", -1},
 		{"a b c\n", -1},
 		{join("a https://user:", "pw@example.org/a.git\n"), -1},
+		{"a https://token@example.org/a.git\n", -1},
+		{"a HTTPS://token@example.org/a.git\n", -1},
+		{"a ssh://git@example.org/a.git\nb git@example.org:b.git\nc https://example.org/@c.git\n", 3},
 		{"a --upload-pack=x\n", -1},
 	}
 	for _, tt := range tests {
@@ -495,9 +498,13 @@ func TestReadLog(t *testing.T) {
 	if err != nil || len(hits) != 2 || hits[0] != (hit{sha[:12], "x", 4, "gitlab-token"}) || hits[1] != (hit{sha[:12], "x", 11, "gitlab-token"}) {
 		t.Fatalf("걸린 곳 = %+v, %v", hits, err)
 	}
-	long := "\x00commit " + sha + "\n\x00\ndiff --git a/y b/y\n+++ b/y\n@@ -0,0 +1 @@\n+" + strings.Repeat("가", lineLimit) + fake + "\n"
-	if hits, err := readLog(bufio.NewReader(strings.NewReader(long)), secretscan.New(nil)); err != nil || len(hits) != 0 {
-		t.Fatalf("긴 줄의 뒤쪽 = %+v, %v", hits, err)
+	// 긴 줄은 나눠서 끝까지 본다. 조각의 경계에 걸친 값과 겹쳐 본 값은 한 번만 걸린다.
+	for _, before := range []int{lineLimit - 40, lineLimit - 20, lineLimit, 3*lineLimit + 5} {
+		long := "\x00commit " + sha + "\n\x00\ndiff --git a/y b/y\n+++ b/y\n@@ -0,0 +1,2 @@\n+" + strings.Repeat(" ", before) + fake + strings.Repeat(" ", 2*lineLimit) + "\n+" + fake + "\n"
+		hits, err := readLog(bufio.NewReader(strings.NewReader(long)), secretscan.New(nil))
+		if err != nil || len(hits) != 2 || hits[0] != (hit{sha[:12], "y", 1, "gitlab-token"}) || hits[1] != (hit{sha[:12], "y", 2, "gitlab-token"}) {
+			t.Fatalf("긴 줄의 %d자 뒤 = %+v, %v", before, hits, err)
+		}
 	}
 }
 

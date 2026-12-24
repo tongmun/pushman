@@ -20,8 +20,9 @@ import (
 type repository struct{ Name, Dir, Export string }
 
 var (
-	repoName    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)?$`)
-	withSecret  = regexp.MustCompile(`://[^/@]*:[^/@]*@`)
+	repoName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)?$`)
+	// http 주소에서는 사용자 이름 자리에 토큰만 적기도 하므로 그 자리를 통째로 받지 않는다.
+	withSecret  = regexp.MustCompile(`(?i)://[^/@]*:[^/@]*@|^https?://[^/@]*@`)
 	errSettings = errors.New("설정을 확인하세요")
 )
 
@@ -62,7 +63,7 @@ func readRepos() ([]repository, error) {
 		r := repository{Name: f[0], Dir: filepath.Join(data, "repos", filepath.FromSlash(f[0])+".git")}
 		if len(f) == 2 {
 			if withSecret.MatchString(f[1]) || strings.HasPrefix(f[1], "-") {
-				return nil, fmt.Errorf("%w: 저장소 목록 %d행의 원격 주소에 비밀번호를 적을 수 없습니다", errSettings, i+1)
+				return nil, fmt.Errorf("%w: 저장소 목록 %d행의 원격 주소에 비밀번호나 토큰을 적을 수 없습니다", errSettings, i+1)
 			}
 			r.Export = f[1]
 		}
@@ -121,7 +122,7 @@ func prepare(ctx context.Context, r repository) error {
 
 // gitEnv는 Git을 부를 때의 환경이다. 사용자와 시스템의 Git 설정을 읽지 않고 암호를 묻지 않는다.
 func gitEnv(extra ...string) []string {
-	env := append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	env := append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1", "LC_ALL=C")
 	return append(env, extra...)
 }
 
