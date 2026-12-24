@@ -1,0 +1,284 @@
+# PushMan
+
+PushMan은 Git 원본 저장소를 갖고 책임지는 쿠버토문이다. Kubernetes에서 돌며, 작업본과 GitHub 사이에 선다.
+
+```
+작업본 → PushMan(검사, 보관) → GitHub(준비된 것만)
+```
+
+목표는 하나다. **원본 저장소에 비밀이 없고, 공개할 준비가 된 것만 GitHub에 올라가 있다.**
+
+| 문 | 때 | 하는 일 |
+|---|---|---|
+| 들어오는 문 | 푸시를 받기 전(`pre-receive`) | 비밀로 보이는 값이 있으면 푸시를 거절한다. 저장소에 들어오지 않는다 |
+| 나가는 문 | 푸시를 받은 뒤(`post-receive`)와 내보낼 때 | LICENSE, README, NOTICE, 판 표기가 준비됐는지 확인해 푸시한 쪽에 알린다. 준비되지 않아도 푸시는 받는다 |
+
+판단에 LLM을 쓰지 않는다. 판정은 [Tangdown 정책](yongol/cli/services/policy/)이 한다. 책상에서 쓰는 [park-jun-woo/pushman](https://github.com/park-jun-woo/pushman)과는 다른 프로그램이다. [라이선스](LICENSE) · [제3자 고지](NOTICE)
+
+## 푸시하는 쪽
+
+표준 `git`과 SSH 키만 있으면 된다. 운영자가 공개 키와 저장소 이름을 등록해 두어야 한다([등록](#공개-키와-저장소-등록)).
+
+```sh
+git remote add origin ssh://git@<주소>:30022/<저장소 이름>.git
+git push origin main
+```
+
+- 주소는 클러스터 밖에서는 노드 주소와 포트 30022, 클러스터 안에서는 `pushman.pushman.svc:2222`다.
+- 등록된 키가 아니면 접속이 거절된다. 비밀번호 인증은 없다. 셸도 없다. `git push`와 `git fetch`(`clone` 포함)만 된다.
+- 결과는 푸시한 터미널에 `remote:`로 바로 보인다.
+
+비밀이 있을 때:
+
+```
+remote: PushMan: 받지 않았습니다. 비밀로 보이는 값이 있습니다.
+remote:   ee41965e421d conf/app.yaml:2  비밀번호 자리에 직접 적힌 값 (password-value)
+remote: 그 값을 이력에서 지우고 다시 푸시하세요. 예시 값이 필요하면 예시 값 규격에 있는 값을 씁니다. 승인으로 통과시키는 길은 없습니다.
+ ! [remote rejected] main -> main (pre-receive hook declined)
+```
+
+받았지만 공개할 준비가 안 됐을 때:
+
+```
+remote: PushMan: main을(를) 받았습니다. 아직 GitHub에 공개할 상태가 아닙니다.
+remote:   - 최상위에 LICENSE가 없습니다
+remote:   - 최상위에 README가 없습니다
+```
+
+준비됐을 때:
+
+```
+remote: PushMan: main을(를) 받았습니다. GitHub에 공개할 준비가 됐습니다(판 0.3.0). 내보내기는 따로 결정합니다.
+```
+
+## 들어오는 문
+
+- **들어오는 커밋이 더한 줄 전부와 커밋 메시지를 본다.** 마지막 상태만 보지 않는다. 중간 커밋에 넣었다가 다음 커밋에서 뺀 값도 걸린다. 저장소에 이미 있는 커밋은 다시 보지 않는다. 병합 커밋은 첫 부모와의 차이를 본다.
+- 한 번의 푸시에 가지가 여럿이면 하나라도 걸릴 때 전부 받지 않는다.
+- 거절할 때 커밋, 파일, 줄, 걸린 기준을 알린다. 값은 출력과 기록 어디에도 내보이지 않는다. 걸린 곳은 100곳까지만 적는다.
+- 거절한 푸시의 객체는 저장소에 남지 않는다(Git의 격리 폴더에서 버려진다).
+- **승인으로 푸는 길은 없다.** 예외 옵션, 우회 플래그, 건별 허용 목록이 없다. 거절되면 그 값을 이력에서 지우고 다시 푸시한다.
+- 기록을 남길 PostgreSQL에 닿지 않거나 커밋을 끝까지 검사하지 못하면 받지 않는다.
+- 한 줄에서 1MiB까지만 본다.
+
+### 비밀로 보는 것
+
+감지기는 [`yongol/cli/custom/pkg/secretscan`](yongol/cli/custom/pkg/secretscan/)에 있다. Git, 통문, Kubernetes를 모르는 독립 패키지다. 기준은 좁다. 풀어 줄 길이 없으므로 잘못 거르면 일이 막히기 때문이다.
+
+| 기준 | 걸리는 것 |
+|---|---|
+| `private-key` | 개인 키 머리말(`BEGIN … PRIVATE KEY`) 뒤에 키 본문이 이어질 때. 머리말만 적은 설명글은 걸리지 않는다 |
+| `aws-access-key-id` | `AKIA`나 `ASIA`로 시작하는 20자 |
+| `github-token` | `ghp_`·`gho_`·`ghu_`·`ghs_`·`ghr_`와 `github_pat_` 토큰 |
+| `gitlab-token`, `slack-token`, `anthropic-key`, `openai-key`, `google-api-key`, `stripe-key`, `npm-token` | 각 서비스의 정해진 접두어와 길이 |
+| `password-value` | 이름이 `password`·`passwd`·`pwd`·`secret`·`token`·`api_key`로 끝나는 자리에 직접 적힌 값 |
+| `url-password` | `scheme://사용자:값@호스트` 꼴 주소의 값 |
+
+`password-value`와 `url-password`는 값이 **8자 이상이고, 공백이 없고, 글자와 숫자가 함께 있을 때만** 걸린다. 다음은 걸리지 않는다.
+
+- 빈 값, 글자만 있는 값, 8자보다 짧은 값
+- 다른 값을 가리키거나 채울 자리를 나타내는 꼴: `$`로 시작, `${…}`, `$(…)`, `{{…}}`, `%s`·`%v`·`%d`·`%q`, `<…>`
+- 코드에서 따옴표 없이 적힌 것(변수나 함수 호출이다). 따옴표 없는 값은 `.env`·`.properties`·`.ini`·`.cfg`·`.conf`·`.yaml`·`.yml` 파일과, 대문자 환경변수 꼴(`NAME=값`)에서만 읽는다. 이때 `/`, `./`, `../`, `~/`로 시작하는 경로는 뺀다.
+
+### 예시 값 규격
+
+**예시 값 규격에 적힌 값만 비밀로 보지 않는다.** 규격은 [`examples.txt`](yongol/cli/custom/pkg/secretscan/examples.txt)다. 한 줄에 값 하나다. 사람이 고치고, 고치면 이미지를 다시 만든다. 지금 적힌 값은 `test1234!` 하나다. 문서와 시험에 예시 비밀번호가 필요하면 이 값을 쓴다.
+
+감지가 틀렸으면 그 한 건을 통과시키지 않고 감지 기준이나 규격을 고친다.
+
+## 나가는 문
+
+**가지의 끝 커밋**을 본다. 저장소 분류는 두지 않는다. 모든 저장소를 공개할 저장소의 요건으로 본다.
+
+| 확인 | 준비된 것 |
+|---|---|
+| 라이선스 | 최상위에 내용이 있는 `LICENSE`(또는 `COPYING`, `UNLICENSE`)가 있다 |
+| README | 최상위에 내용이 있는 `README`가 있다 |
+| NOTICE | 직접 의존성이 있으면 최상위에 `NOTICE`가 있고, 의존성마다 이름이 거기 나온다 |
+| 판 표기 | 판을 적은 곳이 하나 이상 있고 모두 같다 |
+
+- 직접 의존성은 추적하는 `go.mod`(`// indirect`와 저장소 안 폴더로 바꿔 둔 것 제외)와 `package.json`의 `dependencies`에서 읽는다. 깊이 4단계까지 보고 `node_modules`, `vendor`, `testdata` 아래는 보지 않는다.
+- NOTICE에서는 Go 모듈을 모듈 경로, 주 버전 꼬리(`/v5`)를 뗀 경로, 또는 `소유자/저장소`로 찾는다. npm 패키지는 이름으로 찾는다. **NOTICE에 적힌 버전과 라이선스 종류는 견주지 않는다.**
+- 판을 읽는 곳: `yongol/manifest.yaml`, `yongol/<앱>/api/opencli.yaml`·`openapi.yaml`, `package.json`, `pyproject.toml`, `Cargo.toml`, README에서 저장소 이름 뒤에 붙은 판(`이름:1.2.3`, `이름@v1.2.3`, `이름 1.2.3`), 가지 끝 커밋에 붙은 `v1.2.3` 꼴 태그.
+- 읽지 못하거나 해석하지 못한 파일이 있으면 준비된 것으로 보지 않는다.
+- 태그가 들어오면 그 커밋이 끝인 가지를 다시 확인한다.
+
+## 내보내기
+
+**준비됐다고 자동으로 GitHub에 올리지 않는다.** 사람이 명령을 실행할 때만 내보낸다. 그 실행이 한 번의 결정이다.
+
+```sh
+kubectl -n pushman exec pushman-0 -- pushman export <저장소 이름> <가지>
+```
+
+- 저장소 목록에 그 저장소의 내보낼 원격이 적혀 있어야 한다.
+- 가지의 끝이 나가는 문을 통과하지 못하면 내보내지 않고 까닭을 적는다.
+- 원격의 가지를 강제로 덮어쓰지 않는다. 원격에만 있는 커밋이 있으면 실패한다. 태그는 내보내지 않는다.
+- 원격이 `https://github.com/`으로 시작하면 **GitHub 개인 토큰**으로 인증한다. 토큰은 `PUSHMAN_GITHUB_TOKEN_FILE`이 가리키는 파일에서 Git이 물을 때만 읽는다. 환경변수, 명령 인자, 원격 주소, 저장소 설정, 출력, 기록에 값이 남지 않는다. 다른 주소로 내보낼 때는 토큰을 보내지 않는다.
+- 토큰 파일이 없으면 원격에 접속하지 않고 "GitHub 자격이 없습니다"로 실패한다. 받는 문과 준비 확인은 토큰 없이도 돈다.
+
+## 기록
+
+PostgreSQL의 `pushman.events` 표에 남긴다. 표는 `pushman serve`가 처음 뜰 때 만든다.
+
+| `kind` | 뜻 |
+|---|---|
+| `rejected` | 들어오는 문에서 거절했다. `detail`에 사유와 걸린 곳(커밋, 파일, 줄, 기준) |
+| `received` | 가지나 태그의 변경을 받았다(지운 것 포함) |
+| `ready`, `not-ready` | 받은 가지의 끝이 공개할 준비가 됐는지. `detail`에 문제 목록과 판 표기 |
+| `export-started`, `exported`, `export-failed`, `export-refused` | 내보내기를 시작했다, 끝냈다, 실패했다, 준비되지 않아 하지 않았다 |
+
+열은 `id`, `at`, `kind`, `repo`, `ref`, `old_rev`, `new_rev`, `pusher`(공개 키 줄의 설명), `detail`, `sent_at`(통문이 접수한 시각)이다. 비밀 값은 기록하지 않는다.
+
+```sh
+kubectl -n postgres exec postgres-0 -- psql -U postgres -d pushman -c 'SELECT at, kind, repo, ref, pusher FROM pushman.events ORDER BY id DESC LIMIT 20'
+```
+
+## 통문 연결
+
+통문 연결을 설정하면 `received`, `rejected`, `ready`, `not-ready` 기록을 순서대로 [통문](https://github.com/tongmun/tongmun)에 발행한다. 설정하지 않으면 발행하지 않고 두 문은 그대로 돈다. 통문이 접수하지 못한 기록은 표에 남아 있다가 다시 접속했을 때 같은 ID로 보낸다.
+
+| 주제 | 때 |
+|---|---|
+| `git.push.received` | 푸시를 받았다 |
+| `git.push.rejected` | 푸시를 거절했다 |
+| `git.publish.ready` | 받은 가지가 공개할 준비가 됐다 |
+| `git.publish.not-ready` | 받은 가지가 아직 준비되지 않았다 |
+
+메시지의 `id`는 `pushman-<기록 id>`, `subject`는 저장소 이름이다. `payload`에는 `repo`, `ref`, `old`, `new`, `pusher`, `detail`이 있다. PushMan은 구독하지 않는다.
+
+통문 관리자는 인스턴스 `pushman`에 위 네 주제의 발행을 승인하고(통문 README의 "승인과 철회"), 클라이언트 인증서를 발급해 Secret `pushman-tongmun`에 넣는다.
+
+| 키 | 내용 |
+|---|---|
+| `url` | 접속할 주소. 클러스터 안은 `wss://tongmun.tongmun.svc:8443/ws` |
+| `ca.crt` | 통문 서버 인증서를 발급한 CA |
+| `tls.crt`, `tls.key` | 승인된 URI SAN이 든 클라이언트 인증서와 개인 키 |
+
+## Kubernetes에 올리기
+
+매니페스트는 표준 자원만 쓴다. 명령은 저장소 루트에서 실행한다. 비밀 값은 매니페스트에 없고 아래 절차로 한 번만 넣는다. 빌드 확인 환경은 용골 1.0.2와 Go 1.27이다.
+
+| 경로 | 내용 |
+|---|---|
+| `Dockerfile` | 이미지. `git`이 든 Alpine에 미리 빌드한 정적 실행 파일을 담고 루트가 아닌 사용자(65532)로 돈다 |
+| `k8s/pushman/` | 네임스페이스 `pushman`, StatefulSet(저장소 요청 5Gi), Service(NodePort 30022) |
+
+1. 이미지를 만들어 클러스터가 받을 수 있는 저장소에 올린다. 다른 저장소를 쓰면 `k8s/pushman/kustomization.yaml`의 `images`를 고친다.
+
+```sh
+yongl gen yongol artifacts
+(cd artifacts/backend && go test ./... && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o pushman ./cmd/pushman)
+docker build -t localhost:30500/pushman:0.1.0 .
+docker push localhost:30500/pushman:0.1.0
+```
+
+2. 네임스페이스를 만들고, [통문 저장소의 공용 PostgreSQL 안내](https://github.com/tongmun/tongmun/blob/main/k8s/postgres/README.md)의 "토문 하나 추가하기"를 `NAME=pushman`으로 따라 데이터베이스, 계정, Secret `pushman-db`를 만든다.
+
+```sh
+kubectl apply -f k8s/pushman/namespace.yaml
+```
+
+3. SSH 호스트 키를 만들어 Secret `pushman-ssh`에 넣는다. 값은 파이프로 바로 넣어 화면과 파일에 남기지 않는다.
+
+```sh
+openssl genpkey -algorithm ed25519 | kubectl -n pushman create secret generic pushman-ssh --from-file=host_key=/dev/stdin
+```
+
+4. [공개 키와 저장소를 등록](#공개-키와-저장소-등록)한다.
+5. 올린다.
+
+```sh
+kubectl apply -k k8s/pushman
+kubectl -n pushman rollout status statefulset/pushman
+```
+
+6. GitHub로 내보내려면 개인 토큰을 Secret `pushman-github`의 `token` 키에 넣는다. 세분화된 토큰이면 내보낼 저장소만 고르고 Contents 읽기·쓰기 권한만 준다. 아래 명령은 값을 화면과 셸 기록에 남기지 않는다.
+
+```sh
+read -rsp 'GitHub 토큰: ' t && printf '%s' "$t" | kubectl -n pushman create secret generic pushman-github --from-file=token=/dev/stdin; unset t
+```
+
+토큰은 내보낼 때마다 파일에서 읽으므로 파드를 다시 띄울 필요가 없다. Kubernetes가 새 Secret을 파드에 붙이는 데 1~2분 걸릴 수 있다. 바로 반영하려면 `kubectl -n pushman rollout restart statefulset/pushman`을 실행한다.
+
+### 공개 키와 저장소 등록
+
+ConfigMap `pushman-access`에 두 파일을 둔다. 둘 다 비밀이 아니다. 접속할 때마다 읽으므로 고치면 다시 띄우지 않아도 1~2분 안에 반영된다.
+
+| 키 | 내용 |
+|---|---|
+| `authorized_keys` | 푸시할 수 있는 SSH 공개 키. OpenSSH의 `authorized_keys` 형식이다. 줄 끝의 설명이 기록의 `pusher`가 된다. 옵션은 읽지 않는다 |
+| `repos` | 저장소 목록. 한 줄에 `이름 [내보낼 원격]`. `#` 뒤는 설명이다 |
+
+```
+# repos
+tongmun/pushman https://github.com/tongmun/pushman.git
+park-jun-woo/notes
+```
+
+- 이름은 영문자, 숫자, `.`, `_`, `-`로 된 한 마디 또는 `/`로 나눈 두 마디다. `.git`으로 끝날 수 없다.
+- 목록에 있는 저장소만 받는다. 없던 저장소는 `/data/repos/<이름>.git`에 bare 저장소로 만든다.
+- 목록에서 빼도 저장소는 지우지 않는다. 받지 않을 뿐이다.
+- 내보낼 원격을 적지 않은 저장소는 내보내지 않는다. 원격 주소에 비밀번호를 적으면 목록 전체를 읽지 않는다.
+
+```sh
+kubectl -n pushman create configmap pushman-access --from-file=authorized_keys=<공개 키 파일> --from-file=repos=<목록 파일>
+# 고칠 때
+kubectl -n pushman create configmap pushman-access --from-file=authorized_keys=<공개 키 파일> --from-file=repos=<목록 파일> --dry-run=client -o yaml | kubectl apply -f -
+```
+
+### 설정
+
+| 환경변수 | 쓰임 |
+|---|---|
+| `PUSHMAN_LISTEN` | SSH를 받을 주소 |
+| `PUSHMAN_DATA` | 원본 저장소를 두는 폴더. 고정 디스크여야 한다 |
+| `PUSHMAN_REPOS`, `PUSHMAN_AUTHORIZED_KEYS` | 저장소 목록과 공개 키 목록 파일 |
+| `PUSHMAN_HOST_KEY` | SSH 호스트 개인 키 파일 |
+| `PUSHMAN_GITHUB_TOKEN_FILE` | GitHub 개인 토큰 파일. 없어도 뜬다 |
+| `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, `PGPASSFILE` | 기록을 둘 PostgreSQL |
+| `TONGMUN_CLIENT_URL`, `TONGMUN_CLIENT_INSTANCE`, `TONGMUN_CLIENT_CA_FILE`, `TONGMUN_CLIENT_CERT_FILE`, `TONGMUN_CLIENT_KEY_FILE` | 통문 연결. `TONGMUN_CLIENT_URL`이 없으면 접속하지 않는다 |
+
+### 운영에서 알아 둘 것
+
+- 파드는 하나만 돈다. 원본 저장소를 한 번에 한 파드만 쓰는 저장소 요청(ReadWriteOnce)에 두기 때문이다. 파드가 다른 노드에서 다시 떠도 저장소와 기록은 남는다.
+- PostgreSQL에 닿지 않아도 SSH는 뜨고 `git fetch`는 된다. 푸시는 "기록을 남길 수 없습니다"로 거절된다.
+- 동시에 도는 Git은 4개까지다. 그 이상은 기다린다.
+- **백업은 없다.** 저장소 요청과 PostgreSQL을 잃으면 원본 저장소와 기록이 사라진다.
+- 가지 지우기와 강제 푸시는 Git의 기본값대로 받는다.
+- 클라우드에서는 `k8s/pushman/service.yaml`의 `type`을 `LoadBalancer`로 바꾼다. SSH는 TCP라 Ingress로는 받지 못한다.
+
+## 만들지 않은 것
+
+보고 명령(`report`), 자동 내보내기, GitHub에서 직접 바뀐 것의 처리, 릴리즈, 태그 내보내기, 외부 저장소 리뷰와 보안 권고 수집, 기존 저장소 넘겨받기, 저장소 분류, NOTICE의 버전 대조, 백업.
+
+## 검증 범위
+
+`artifacts/backend`에서 `go test ./...`를 실행하면 임시 폴더에 SSH 서버를 띄우고 실제 `git`과 `ssh`로 다음을 검사한다. PostgreSQL과 통문은 쓰지 않는다(기록은 파일로 바꿔 끼운다).
+
+| 대상 | 검사하는 것 |
+|---|---|
+| 감지기 | 기준별로 걸리는 것과 걸리지 않는 것, 예시 값, 줄 번호 |
+| 들어오는 문 | 중간 커밋의 비밀, 커밋 메시지의 토큰, 가지 둘 가운데 하나에 든 비밀, 거절 뒤 저장소에 남는 것이 없음, 출력과 기록에 값이 없음, 기록할 곳이 없을 때 거절 |
+| 접속 | 등록되지 않은 키, 목록에 없는 저장소, 다른 명령, 가져오기 |
+| 나가는 문 | 문서가 없을 때, 판이 다를 때, NOTICE가 없거나 의존성이 빠졌을 때, 준비됐을 때, 태그의 판이 다를 때 |
+| 내보내기 | 준비된 가지와 준비되지 않은 가지, 토큰이 없을 때, 토큰이 정한 상대에게만 가고 출력·기록·저장소 설정·환경에 남지 않음 |
+| 정책 | 두 문의 사안별 성립 여부 |
+
+k3s에서 PostgreSQL에 기록하는 것과 파드를 지운 뒤 저장소와 기록이 남는 것을 따로 확인했다. 통문에 실제로 발행하는 것과 GitHub로 실제로 내보내는 것은 확인하지 않았다.
+
+## 명세 위치
+
+| 경로 | 내용 |
+|---|---|
+| `yongol/manifest.yaml` | 프로젝트 이름, 판, 생성 대상 |
+| `yongol/cli/features.yaml`, `yongol/cli/api/opencli.yaml` | 기능과 명령(`serve`, `hook`, `export`) |
+| `yongol/cli/services/push/` | 세 명령의 업무 |
+| `yongol/cli/services/policy/` | 들어오는 문과 나가는 문의 정책 |
+| `yongol/cli/custom/pkg/secretscan/` | 비밀 감지기와 예시 값 규격 |
+| `yongol/cli/custom/pkg/gate/` | SSH 서버, 훅, 문서 확인, 내보내기, 기록, 통문 발행과 시험 |
+| `yongol/cli/custom/go.mod` | 직접 의존성의 버전 |
+
+## 라이선스
+
+PushMan의 명세와 구현은 [MIT 라이선스](LICENSE)를 따른다. 의존성의 라이선스와 원문 위치는 [NOTICE](NOTICE)에 정리했다. 실행 파일과 이미지를 배포할 때는 실제로 포함된 모듈과 패키지의 고지도 함께 확인한다.

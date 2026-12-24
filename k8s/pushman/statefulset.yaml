@@ -1,0 +1,156 @@
+# Secret과 ConfigMap은 이 매니페스트에 없다. README의 절차로 한 번만 만든다.
+#   ConfigMap pushman-access : authorized_keys(푸시할 수 있는 공개 키), repos(저장소 목록)
+#   Secret pushman-db        : pgpass(PushMan 계정의 PostgreSQL 비밀번호 파일), password
+#   Secret pushman-ssh       : host_key(SSH 호스트 개인 키)
+#   Secret pushman-tongmun   : 선택. url, ca.crt, tls.crt, tls.key. 없으면 통문에 발행하지 않는다
+#   Secret pushman-github    : 선택. token(GitHub 개인 토큰). 없으면 GitHub로 내보내지 못한다
+# 원본 저장소는 저장소 요청(PVC) data-pushman-0에 둔다. 한 번에 한 파드만 쓴다.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: pushman
+  labels:
+    app.kubernetes.io/name: pushman
+spec:
+  serviceName: pushman
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pushman
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pushman
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: pushman
+          image: pushman
+          # 같은 판 표시로 이미지를 다시 올려도 새로 받게 한다.
+          imagePullPolicy: Always
+          args: ["serve"]
+          env:
+            - name: PUSHMAN_LISTEN
+              value: 0.0.0.0:2222
+            - name: PUSHMAN_DATA
+              value: /data
+            - name: PUSHMAN_REPOS
+              value: /run/pushman/access/repos
+            - name: PUSHMAN_AUTHORIZED_KEYS
+              value: /run/pushman/access/authorized_keys
+            - name: PUSHMAN_HOST_KEY
+              value: /run/pushman/ssh/host_key
+            - name: PUSHMAN_GITHUB_TOKEN_FILE
+              value: /run/pushman/github/token
+            - name: PGHOST
+              value: postgres.postgres.svc
+            - name: PGPORT
+              value: "5432"
+            - name: PGUSER
+              value: pushman
+            - name: PGDATABASE
+              value: pushman
+            - name: PGPASSFILE
+              value: /run/pushman/db/pgpass
+            - name: TONGMUN_CLIENT_URL
+              valueFrom:
+                secretKeyRef:
+                  name: pushman-tongmun
+                  key: url
+                  optional: true
+            - name: TONGMUN_CLIENT_INSTANCE
+              value: pushman
+            - name: TONGMUN_CLIENT_CA_FILE
+              value: /run/pushman/tongmun/ca.crt
+            - name: TONGMUN_CLIENT_CERT_FILE
+              value: /run/pushman/tongmun/tls.crt
+            - name: TONGMUN_CLIENT_KEY_FILE
+              value: /run/pushman/tongmun/tls.key
+          ports:
+            - name: ssh
+              containerPort: 2222
+          # 상태 확인용 접점이 없고 접속에 등록된 키가 필요하다. 그래서 포트가 열렸는지만 본다.
+          startupProbe:
+            tcpSocket:
+              port: ssh
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            tcpSocket:
+              port: ssh
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: ssh
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+            - name: access
+              mountPath: /run/pushman/access
+              readOnly: true
+            - name: ssh
+              mountPath: /run/pushman/ssh
+              readOnly: true
+            - name: db
+              mountPath: /run/pushman/db
+              readOnly: true
+            - name: tongmun
+              mountPath: /run/pushman/tongmun
+              readOnly: true
+            - name: github
+              mountPath: /run/pushman/github
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: access
+          configMap:
+            name: pushman-access
+        - name: ssh
+          secret:
+            secretName: pushman-ssh
+        - name: db
+          secret:
+            secretName: pushman-db
+            items:
+              - key: pgpass
+                path: pgpass
+        - name: tongmun
+          secret:
+            secretName: pushman-tongmun
+            optional: true
+        - name: github
+          secret:
+            secretName: pushman-github
+            optional: true
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi

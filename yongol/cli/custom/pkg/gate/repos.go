@@ -1,0 +1,169 @@
+// Package gate는 PushMan의 본체다. SSH로 푸시를 받고, Git 훅에서 두 문을 지키고, 기록을 남긴다.
+package gate
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	tm "github.com/tangine/tangine/go/pkg/tangine"
+)
+
+// repository는 PushMan이 가진 원본 저장소 하나다. Export가 비어 있으면 내보낼 곳을 정하지 않은 것이다.
+type repository struct{ Name, Dir, Export string }
+
+var (
+	repoName    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)?$`)
+	withSecret  = regexp.MustCompile(`://[^/@]*:[^/@]*@`)
+	errSettings = errors.New("설정을 확인하세요")
+)
+
+// dataDir은 원본 저장소를 두는 고정 디스크의 폴더다.
+func dataDir() (string, error) {
+	dir := os.Getenv("PUSHMAN_DATA")
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("%w: PUSHMAN_DATA에 저장소를 둘 절대 경로를 지정하세요", errSettings)
+	}
+	return filepath.Clean(dir), nil
+}
+
+// validName은 저장소 이름이 목록에 적을 수 있는 꼴인지 본다. 영문자, 숫자, '.', '_', '-'로 된 한 마디 또는 '/'로 나눈 두 마디다.
+func validName(name string) bool {
+	return len(name) <= 128 && repoName.MatchString(name) && !strings.Contains(name, "..") && !strings.HasSuffix(name, ".git") && !strings.Contains(name, ".git/")
+}
+
+// readRepos는 저장소 목록 파일(PUSHMAN_REPOS)을 읽는다. 한 줄에 "이름 [내보낼 원격]"이다.
+func readRepos() ([]repository, error) {
+	data, err := dataDir()
+	if err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(os.Getenv("PUSHMAN_REPOS"))
+	if err != nil {
+		return nil, fmt.Errorf("%w: PUSHMAN_REPOS의 저장소 목록 파일을 읽지 못했습니다", errSettings)
+	}
+	var out []repository
+	seen := map[string]bool{}
+	for i, line := range strings.Split(string(raw), "\n") {
+		f := strings.Fields(strings.SplitN(line, "#", 2)[0])
+		if len(f) == 0 {
+			continue
+		}
+		if len(f) > 2 || !validName(f[0]) || seen[f[0]] {
+			return nil, fmt.Errorf("%w: 저장소 목록 %d행을 해석하지 못했습니다", errSettings, i+1)
+		}
+		r := repository{Name: f[0], Dir: filepath.Join(data, "repos", filepath.FromSlash(f[0])+".git")}
+		if len(f) == 2 {
+			if withSecret.MatchString(f[1]) || strings.HasPrefix(f[1], "-") {
+				return nil, fmt.Errorf("%w: 저장소 목록 %d행의 원격 주소에 비밀번호를 적을 수 없습니다", errSettings, i+1)
+			}
+			r.Export = f[1]
+		}
+		seen[r.Name] = true
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// findRepo는 목록에 있는 저장소를 이름으로 찾는다.
+func findRepo(name string) (repository, error) {
+	all, err := readRepos()
+	if err != nil {
+		return repository{}, err
+	}
+	for _, r := range all {
+		if r.Name == name {
+			return r, nil
+		}
+	}
+	return repository{}, fmt.Errorf("저장소 목록에 %q가 없습니다", name)
+}
+
+// prepare는 원본 저장소가 없으면 만들고 두 훅을 지금 실행 파일로 맞춘다. 있는 저장소의 내용은 건드리지 않는다.
+func prepare(ctx context.Context, r repository) error {
+	if _, err := os.Stat(filepath.Join(r.Dir, "HEAD")); err != nil {
+		if err := os.MkdirAll(filepath.Dir(r.Dir), 0o750); err != nil {
+			return err
+		}
+		if _, err := git(ctx, "", nil, "init", "--quiet", "--bare", "--initial-branch=main", r.Dir); err != nil {
+			return err
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{"pre-receive", "post-receive"} {
+		script := "#!/bin/sh\nexec '" + strings.ReplaceAll(exe, "'", `'\''`) + "' hook " + name + "\n"
+		path := filepath.Join(r.Dir, "hooks", name)
+		if old, err := os.ReadFile(path); err == nil && string(old) == script {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte(script), 0o750); err != nil {
+			return err
+		}
+		if err := os.Chmod(path, 0o750); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// gitEnv는 Git을 부를 때의 환경이다. 사용자와 시스템의 Git 설정을 읽지 않고 암호를 묻지 않는다.
+func gitEnv(extra ...string) []string {
+	env := append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	return append(env, extra...)
+}
+
+const gitLimit = 8 << 20
+
+// git은 dir에서 Git 명령 하나를 돌려 표준 출력을 돌려준다. 출력은 8MiB까지만 받는다.
+func git(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
+	if env == nil {
+		env = gitEnv()
+	}
+	cmd.Env = env
+	var out, fail bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &capped{w: &out, left: gitLimit}, &capped{w: &fail, left: 4096}
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("git %s 실패: %s", args[0], strings.TrimSpace(fail.String()))
+	}
+	return out.Bytes(), nil
+}
+
+// capped는 정한 크기까지만 쓰고 나머지는 버린다.
+type capped struct {
+	w    *bytes.Buffer
+	left int
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	n := len(p)
+	if len(p) > c.left {
+		p = p[:c.left]
+	}
+	c.left -= len(p)
+	c.w.Write(p)
+	return n, nil
+}
+
+// Funcs는 Tangdown 업무가 부르는 함수다.
+var Funcs = tm.Registry{
+	"Serve":  {Fn: Serve, Usage: "in: {}\nout: {}\n"},
+	"Hook":   {Fn: Hook, Usage: "in: {name: string}\nout: {}\n"},
+	"Export": {Fn: Export, Usage: "in: {repo: string, branch: string}\nout: {}\n"},
+}

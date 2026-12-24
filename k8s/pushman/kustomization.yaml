@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: pushman
+resources:
+  - namespace.yaml
+  - service.yaml
+  - statefulset.yaml
+# 이미지를 둔 저장소에 맞춰 newName과 newTag를 바꾼다.
+images:
+  - name: pushman
+    newName: localhost:30500/pushman
+    newTag: 0.1.0

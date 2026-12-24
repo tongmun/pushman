@@ -1,0 +1,87 @@
+package gate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// event는 기록 한 건이다. Kind는 received, rejected, ready, not-ready, exported, export-refused, export-failed 중 하나다.
+// Detail에는 값이 아닌 것만 담는다(파일, 줄, 기준, 문제 목록).
+type event struct {
+	Kind   string         `json:"kind"`
+	Repo   string         `json:"repo"`
+	Ref    string         `json:"ref"`
+	Old    string         `json:"old"`
+	New    string         `json:"new"`
+	Pusher string         `json:"pusher"`
+	Detail map[string]any `json:"detail"`
+}
+
+// store는 기록을 남기는 곳이다.
+type store interface {
+	record(ctx context.Context, e event) error
+	close()
+}
+
+const schema = `CREATE SCHEMA IF NOT EXISTS pushman;
+CREATE TABLE IF NOT EXISTS pushman.events(
+ id bigserial PRIMARY KEY,
+ at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ kind text NOT NULL,
+ repo text NOT NULL,
+ ref text NOT NULL,
+ old_rev text NOT NULL,
+ new_rev text NOT NULL,
+ pusher text NOT NULL,
+ detail jsonb NOT NULL,
+ sent_at timestamptz);
+CREATE INDEX IF NOT EXISTS events_unsent ON pushman.events(id) WHERE sent_at IS NULL;`
+
+type postgres struct{ conn *pgx.Conn }
+
+// openStore는 PG 환경변수로 PostgreSQL에 접속한다. 표는 serve가 만든다. 시험에서는 바꿔 끼운다.
+var openStore = func(ctx context.Context) (store, error) {
+	conn, err := connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &postgres{conn}, nil
+}
+
+func connect(ctx context.Context) (*pgx.Conn, error) {
+	if os.Getenv("PGDATABASE") == "" {
+		return nil, errors.New("PGDATABASE를 지정하세요")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, "")
+	if err != nil {
+		return nil, errors.New("PostgreSQL에 접속하지 못했습니다")
+	}
+	return conn, nil
+}
+
+func (p *postgres) record(ctx context.Context, e event) error {
+	detail, err := json.Marshal(e.Detail)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if _, err := p.conn.Exec(ctx, `INSERT INTO pushman.events(kind,repo,ref,old_rev,new_rev,pusher,detail) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb)`,
+		e.Kind, e.Repo, e.Ref, e.Old, e.New, e.Pusher, string(detail)); err != nil {
+		return errors.New("기록을 남기지 못했습니다")
+	}
+	return nil
+}
+
+func (p *postgres) close() {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	p.conn.Close(ctx)
+}

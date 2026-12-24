@@ -1,0 +1,34 @@
+opencliVersion: 1.0.0-alpha.16
+info: {title: "pushman", version: "0.1.0", binary: "pushman", summary: "Git 원본 저장소를 갖고, 비밀이 든 푸시를 받지 않고, 공개할 준비가 된 것만 내보낸다."}
+commands:
+  "pushman serve":
+    kind: action
+    summary: SSH로 Git 푸시와 가져오기를 받는다.
+    description: |
+      PUSHMAN_LISTEN의 주소에서 SSH를 받는다. PUSHMAN_AUTHORIZED_KEYS의 공개 키로만 인증하고 셸은 주지 않는다.
+      PUSHMAN_REPOS의 저장소 목록에 있는 저장소만 받고, 없으면 PUSHMAN_DATA 아래에 bare 저장소로 만든다.
+      호스트 키는 PUSHMAN_HOST_KEY의 파일에서 읽는다.
+      기록은 PG 환경변수로 지정한 PostgreSQL에 남긴다. 닿지 않는 동안에는 푸시를 받지 않는다.
+      TONGMUN_CLIENT_URL, TONGMUN_CLIENT_INSTANCE, TONGMUN_CLIENT_CA_FILE, TONGMUN_CLIENT_CERT_FILE, TONGMUN_CLIENT_KEY_FILE을 지정하면 기록을 통문에 발행한다.
+    x-tangdown: Serve
+  "pushman hook":
+    kind: action
+    summary: 원본 저장소의 Git 훅이 부른다. 사람이 직접 부르지 않는다.
+    description: |
+      pre-receive는 들어오는 커밋이 더한 줄 전부를 검사해 비밀로 보이는 값이 있으면 푸시를 거절한다.
+      post-receive는 받은 푸시를 기록하고 바뀐 가지의 끝이 공개할 준비가 됐는지 알린다.
+      출력은 푸시한 쪽의 터미널에 보인다. 통과시키는 선택 사항은 없다.
+    args:
+      - {name: name, type: string, required: true, summary: "pre-receive 또는 post-receive"}
+    x-tangdown: Hook
+  "pushman export":
+    kind: action
+    summary: 공개할 준비가 된 가지 하나를 저장소 목록에 정한 원격으로 내보낸다.
+    description: |
+      이 명령을 실행하는 것이 그 한 번의 결정이다. 가지의 끝이 준비되지 않았으면 내보내지 않는다.
+      원격의 가지를 강제로 덮어쓰지 않는다. 태그는 내보내지 않는다.
+      원격이 https://github.com/ 이면 PUSHMAN_GITHUB_TOKEN_FILE의 개인 토큰으로 인증한다. 파일이 없으면 실패한다.
+    args:
+      - {name: repo, type: string, required: true, summary: "저장소 목록의 이름"}
+      - {name: branch, type: string, required: true, summary: "내보낼 가지"}
+    x-tangdown: Export

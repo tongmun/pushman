@@ -1,0 +1,17 @@
+features:
+  - id: push
+    name: 원본 저장소의 두 문
+    desc: 푸시를 받을 때 비밀을 막고, 받은 가지가 공개할 준비가 됐는지 알리고, 결정된 가지를 내보낸다.
+    ops:
+      - op: Serve
+        path: "pushman serve"
+        desc: SSH로 Git 푸시와 가져오기를 받고 기록을 통문에 발행한다.
+        public: true
+      - op: Hook
+        path: "pushman hook"
+        desc: 원본 저장소의 Git 훅이 부른다. 들어오는 문과 나가는 문의 판정을 하고 기록한다.
+        public: true
+      - op: Export
+        path: "pushman export"
+        desc: 공개할 준비가 된 가지 하나를 저장소 목록에 정한 원격으로 내보낸다.
+        public: true
