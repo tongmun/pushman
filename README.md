@@ -170,14 +170,17 @@ kubectl -n postgres exec postgres-0 -- psql -U postgres -d pushman -c 'SELECT at
 | `Dockerfile` | 이미지. `git`이 든 Alpine에 미리 빌드한 정적 실행 파일을 담고 루트가 아닌 사용자(65532)로 돈다 |
 | `k8s/pushman/` | 네임스페이스 `pushman`, StatefulSet(저장소 요청 5Gi), Service(NodePort 30022) |
 
-1. 이미지를 만들어 클러스터가 받을 수 있는 저장소에 올린다. 다른 저장소를 쓰면 `k8s/pushman/kustomization.yaml`의 `images`를 고친다.
+1. 커밋한 상태에서 이미지를 만들고, 커밋을 이름표로 붙여 클러스터가 받을 수 있는 저장소에 올린다. 이미 쓴 이름표(`0.1.0` 등)는 덮어쓰지 않는다.
 
 ```sh
 yongl gen yongol artifacts
 (cd artifacts/backend && go test ./... && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o pushman ./cmd/pushman)
-docker build -t localhost:30500/pushman:0.1.0 .
-docker push localhost:30500/pushman:0.1.0
+tag=$(git rev-parse --short=12 HEAD)
+docker build -t "localhost:30500/pushman:$tag" .
+docker push "localhost:30500/pushman:$tag"
 ```
+
+`docker push`의 마지막 줄에 나온 `digest: sha256:…`를 `k8s/pushman/kustomization.yaml`의 `images`에 적는다. `newTag` 줄을 `digest: sha256:<64자>`로 바꾼다. 다른 저장소를 쓰면 `newName`도 바꾼다. **바꾸지 않으면 새로 만든 이미지가 뜨지 않는다.** 이름표가 같으면 `apply`가 파드를 바꾸지 않고, 파드가 다시 떠도 노드에 남은 옛 `0.1.0`을 쓴다. 까닭은 [통문 README의 "이미지 만들기와 고정"](https://github.com/tongmun/tongmun#이미지-만들기와-고정)에 있다.
 
 2. 네임스페이스를 만들고, [통문 저장소의 공용 PostgreSQL 안내](https://github.com/tongmun/tongmun/blob/main/k8s/postgres/README.md)의 "토문 하나 추가하기"를 `NAME=pushman`으로 따라 데이터베이스, 계정, Secret `pushman-db`를 만든다.
 
@@ -195,9 +198,13 @@ openssl genpkey -algorithm ed25519 | kubectl -n pushman create secret generic pu
 5. 올린다.
 
 ```sh
+kubectl diff -k k8s/pushman
 kubectl apply -k k8s/pushman
 kubectl -n pushman rollout status statefulset/pushman
+kubectl -n pushman get pods -l app.kubernetes.io/name=pushman -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.containers[0].image}{"\n"}{end}'
 ```
+
+`diff`와 마지막 줄에 1에서 적은 다이제스트가 보여야 한다.
 
 6. GitHub로 내보내려면 개인 토큰을 Secret `pushman-github`의 `token` 키에 넣는다. 세분화된 토큰이면 내보낼 저장소만 고르고 Contents 읽기·쓰기 권한만 준다. 아래 명령은 값을 화면과 셸 기록에 남기지 않는다.
 
@@ -206,6 +213,19 @@ read -rsp 'GitHub 토큰: ' t && printf '%s' "$t" | kubectl -n pushman create se
 ```
 
 토큰은 내보낼 때마다 파일에서 읽으므로 파드를 다시 띄울 필요가 없다. Kubernetes가 새 Secret을 파드에 붙이는 데 1~2분 걸릴 수 있다. 바로 반영하려면 `kubectl -n pushman rollout restart statefulset/pushman`을 실행한다.
+
+### 새 판으로 올리기와 되돌리기
+
+통문, PushMan, MDMan을 함께 올리면 통문을 먼저, MDMan을 나중에 올린다. 통문의 승인은 [위 네 주제](#통문-연결)의 발행 그대로다. 표와 원본 저장소의 꼴은 바뀌지 않는다.
+
+1. 되돌릴 때 쓸 지금 이미지의 다이제스트를 적어 둔다.
+
+```sh
+kubectl -n pushman get pod pushman-0 -o jsonpath='{.status.containerStatuses[0].imageID}{"\n"}'
+```
+
+2. 위 1과 5를 다시 한다. 파드는 하나뿐이라 옛 파드가 내려간 뒤 새 파드가 뜬다. 그 사이 푸시와 가져오기는 실패하므로 다시 한다. Secret과 ConfigMap, 원본 저장소는 그대로다.
+3. 문제가 있으면 `kustomization.yaml`의 `digest`를 앞 값으로 되돌려 다시 올린다. 급하면 `kubectl -n pushman rollout undo statefulset/pushman`으로 클러스터만 먼저 되돌린다. 새 파드가 한 번도 준비되지 못한 채 멈춰 있으면 틀을 되돌려도 StatefulSet이 그 파드를 기다린다. 그때는 되돌린 뒤 `kubectl -n pushman delete pod pushman-0`으로 파드를 다시 띄운다. 원본 저장소는 디스크에 남는다.
 
 ### 공개 키와 저장소 등록
 

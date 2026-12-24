@@ -33,8 +33,8 @@ spec:
       containers:
         - name: pushman
           image: pushman
-          # 같은 판 표시로 이미지를 다시 올려도 새로 받게 한다.
-          imagePullPolicy: Always
+          # 이미지는 다이제스트로 고정하므로 노드에 있는 것을 써도 내용이 같다. 이미지 저장소가 꺼져 있어도 다시 뜬다.
+          imagePullPolicy: IfNotPresent
           args: ["serve"]
           env:
             - name: PUSHMAN_LISTEN
