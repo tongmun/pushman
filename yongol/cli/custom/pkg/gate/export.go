@@ -62,15 +62,15 @@ func export(ctx context.Context, name, branch string, out io.Writer) error {
 		}
 		return errors.New("내보내지 않았습니다")
 	}
-	if err := st.record(ctx, event{"export-started", r.Name, ref, "", tip, "", detail}); err != nil {
-		return errors.New("기록을 남길 수 없어 내보내지 않았습니다")
-	}
 	env, err := exportEnv(r.Export)
 	if err != nil {
 		detail["reason"] = "자격 없음"
 		st.record(ctx, event{"export-failed", r.Name, ref, "", tip, "", detail})
 		fmt.Fprintf(out, "%s %s: 내보내지 못했습니다. GitHub 자격이 없습니다(PUSHMAN_GITHUB_TOKEN_FILE이 가리키는 파일).\n", name, branch)
 		return err
+	}
+	if err := st.record(ctx, event{"export-started", r.Name, ref, "", tip, "", detail}); err != nil {
+		return errors.New("기록을 남길 수 없어 내보내지 않았습니다")
 	}
 	if _, err := git(ctx, r.Dir, env, "push", "--porcelain", r.Export, tip+":"+ref); err != nil {
 		detail["reason"] = "푸시 실패"
