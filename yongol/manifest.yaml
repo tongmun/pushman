@@ -2,7 +2,7 @@ apiVersion: yongol/v1
 kind: Project
 metadata:
   name: "pushman"
-  version: "0.1.0"
+  version: "0.0.1"
   description: Git 원본 저장소를 갖고, 비밀이 든 푸시를 받지 않고, 공개할 준비가 된 것만 내보낸다.
 roles: []
 backend:

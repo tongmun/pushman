@@ -7,8 +7,8 @@ resources:
   - web.yaml
   - statefulset.yaml
 # 올리기 전에 newTag 줄을 "digest: sha256:…"로 바꾼다. 다이제스트는 docker push의 마지막 줄에 나온다(README의 "Kubernetes에 올리기").
-# 바꾸지 않으면 노드에 남은 옛 0.1.0 이미지가 뜰 수 있다. 다른 저장소를 쓰면 newName도 바꾼다.
+# 바꾸지 않으면 노드에 남은 옛 0.0.1 이미지가 뜰 수 있다. 다른 저장소를 쓰면 newName도 바꾼다.
 images:
   - name: pushman
     newName: localhost:30500/pushman
-    newTag: 0.1.0
+    newTag: 0.0.1

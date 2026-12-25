@@ -1,6 +1,6 @@
 # PushMan
 
-![버전 v0.1.0](https://img.shields.io/badge/version-v0.1.0-444444) [![통문 설치판 v0.0.1](https://img.shields.io/badge/tongctl-v0.0.1-222222)](https://github.com/tongmun/tongctl/releases/tag/v0.0.1)
+![버전 v0.0.1](https://img.shields.io/badge/version-v0.0.1-444444) [![통문 설치판 v0.0.1](https://img.shields.io/badge/tongctl-v0.0.1-222222)](https://github.com/tongmun/tongctl/releases/tag/v0.0.1)
 
 PushMan은 Git 원본 저장소를 갖고 책임지는 쿠버토문이다. Kubernetes에서 돌며, 작업본과 GitHub 사이에 선다.
 
@@ -216,7 +216,7 @@ MsgMan은 승인 범위 안에서 일부 주제만 등록할 수 있다. [TRMan�
 | `Dockerfile` | 이미지. `git`이 든 Alpine에 미리 빌드한 정적 실행 파일을 담고 루트가 아닌 사용자(65532)로 돈다 |
 | `k8s/pushman/` | 네임스페이스 `pushman`, StatefulSet(저장소 요청 5Gi), SSH NodePort 30022, 관리용 ClusterIP 8080과 NetworkPolicy |
 
-1. 커밋한 상태에서 이미지를 만들고, 커밋을 이름표로 붙여 클러스터가 받을 수 있는 저장소에 올린다. 이미 쓴 이름표(`0.1.0` 등)는 덮어쓰지 않는다.
+1. 커밋한 상태에서 이미지를 만들고, 커밋을 이름표로 붙여 클러스터가 받을 수 있는 저장소에 올린다. 이미 쓴 이름표(`0.0.1` 등)는 덮어쓰지 않는다.
 
 ```sh
 yongl gen yongol artifacts
@@ -226,7 +226,7 @@ docker build -t "localhost:30500/pushman:$tag" .
 docker push "localhost:30500/pushman:$tag"
 ```
 
-`docker push`의 마지막 줄에 나온 `digest: sha256:…`를 `k8s/pushman/kustomization.yaml`의 `images`에 적는다. `newTag` 줄을 `digest: sha256:<64자>`로 바꾼다. 다른 저장소를 쓰면 `newName`도 바꾼다. **바꾸지 않으면 새로 만든 이미지가 뜨지 않는다.** 이름표가 같으면 `apply`가 파드를 바꾸지 않고, 파드가 다시 떠도 노드에 남은 옛 `0.1.0`을 쓴다. 까닭은 [통문 README의 "이미지 만들기와 고정"](https://github.com/tongmun/tongmun#이미지-만들기와-고정)에 있다.
+`docker push`의 마지막 줄에 나온 `digest: sha256:…`를 `k8s/pushman/kustomization.yaml`의 `images`에 적는다. `newTag` 줄을 `digest: sha256:<64자>`로 바꾼다. 다른 저장소를 쓰면 `newName`도 바꾼다. **바꾸지 않으면 새로 만든 이미지가 뜨지 않는다.** 이름표가 같으면 `apply`가 파드를 바꾸지 않고, 파드가 다시 떠도 노드에 남은 옛 `0.0.1`을 쓴다. 까닭은 [통문 README의 "이미지 만들기와 고정"](https://github.com/tongmun/tongmun#이미지-만들기와-고정)에 있다.
 
 2. 네임스페이스를 만들고, [통문 저장소의 공용 PostgreSQL 안내](https://github.com/tongmun/tongmun/blob/main/k8s/postgres/README.md)의 "토문 하나 추가하기"를 `NAME=pushman`으로 따라 데이터베이스, 계정, Secret `pushman-db`를 만든다.
 

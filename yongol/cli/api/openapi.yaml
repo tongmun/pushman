@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: PushMan
-  version: "0.1.0"
+  version: "0.0.1"
   description: 통문 전용 내부 관리 화면과 API. 모든 경로에서 통문 신원과 관리자 명단을 검증한다.
 tags:
   - name: web
