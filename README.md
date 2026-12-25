@@ -1,5 +1,7 @@
 # PushMan
 
+![버전 v0.1.0](https://img.shields.io/badge/version-v0.1.0-444444) [![통문 설치판 v0.0.1](https://img.shields.io/badge/tongctl-v0.0.1-222222)](https://github.com/tongmun/tongctl/releases/tag/v0.0.1)
+
 PushMan은 Git 원본 저장소를 갖고 책임지는 쿠버토문이다. Kubernetes에서 돌며, 작업본과 GitHub 사이에 선다.
 
 ```
