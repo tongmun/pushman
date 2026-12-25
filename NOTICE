@@ -12,6 +12,8 @@ PushMan의 자체 소스와 문서에는 MIT 라이선스가 적용된다. 전�
 - 통문(Tongmun) Go SDK — MIT
   https://github.com/tongmun/tongmun
   github.com/tongmun/tongmun/go
+- coder/websocket — ISC
+  https://github.com/coder/websocket
 - pgx/v5 — MIT
   https://github.com/jackc/pgx
 - golang.org/x/crypto — BSD-3-Clause
@@ -20,8 +22,6 @@ PushMan의 자체 소스와 문서에는 MIT 라이선스가 적용된다. 전�
   https://github.com/yaml/go-yaml
 
 생성한 실행 파일
-- coder/websocket — ISC
-  https://github.com/coder/websocket
 - Tangine, Tangstd, Tangweb — MIT
   https://github.com/tangine/tangine
   https://github.com/tangine/tangstd

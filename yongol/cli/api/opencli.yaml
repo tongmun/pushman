@@ -11,7 +11,8 @@ commands:
       기록은 PG 환경변수로 지정한 PostgreSQL에 남긴다. 닿지 않는 동안에는 푸시를 받지 않는다.
       끝을 모르는 내보내기는 뜰 때와 그 뒤 되풀이해 원격을 확인하고 결과를 적는다.
       SIGTERM을 받으면 새 접속을 받지 않고, 받던 푸시와 도는 내보내기를 20초까지 기다린 뒤 끝난다.
-      TONGMUN_CLIENT_URL, TONGMUN_CLIENT_INSTANCE, TONGMUN_CLIENT_CA_FILE, TONGMUN_CLIENT_CERT_FILE, TONGMUN_CLIENT_KEY_FILE을 지정하면 기록을 통문에 발행한다.
+      TONGMUN_CLIENT_URL, TONGMUN_CLIENT_INSTANCE, TONGMUN_CLIENT_CA_FILE, TONGMUN_CLIENT_CERT_FILE, TONGMUN_CLIENT_KEY_FILE을 지정하면 기록을 MsgMan에 직접 발행한다.
+      TONGMUN_CLIENT_URL은 MsgMan의 wss 주소다. 없으면 발행하지 않는다. 평문 ws와 통문 서비스의 주소로는 접속하지 않는다. 그동안에도 SSH는 그대로 받는다.
     x-tangdown: Serve
   "pushman hook":
     kind: action

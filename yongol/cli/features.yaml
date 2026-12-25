@@ -5,7 +5,7 @@ features:
     ops:
       - op: Serve
         path: "pushman serve"
-        desc: SSH로 Git 푸시와 가져오기를 받고 기록을 통문에 발행한다.
+        desc: SSH로 Git 푸시와 가져오기를 받고 기록을 MsgMan에 직접 발행한다.
         public: true
       - op: Hook
         path: "pushman hook"

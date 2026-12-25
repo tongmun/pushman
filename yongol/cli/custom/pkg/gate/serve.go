@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/url"
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,8 +22,8 @@ import (
 	"github.com/tongmun/tongmun/go/pkg/tongmun"
 )
 
-// Serve는 SSH로 푸시를 받는다. 기록의 표를 만들고, 통문 연결이 설정돼 있으면 기록을 통문에 발행한다.
-// PostgreSQL이나 통문에 닿지 않아도 SSH는 뜬다. 그동안 푸시는 들어오는 문에서 "기록할 수 없음"으로 거절된다.
+// Serve는 SSH로 푸시를 받는다. 기록의 표를 만들고, MsgMan 연결이 설정돼 있으면 기록을 MsgMan에 발행한다.
+// PostgreSQL이나 MsgMan에 닿지 않아도 SSH는 뜬다. PostgreSQL에 닿지 않는 동안 푸시는 들어오는 문에서 "기록할 수 없음"으로 거절된다.
 func Serve(c tm.Context, _ tm.Backing) error {
 	// Kubernetes는 파드를 내릴 때 SIGTERM을 보낸다.
 	ctx, cancel := signal.NotifyContext(tm.GoContext(c), syscall.SIGTERM)
@@ -57,11 +59,11 @@ func Serve(c tm.Context, _ tm.Backing) error {
 	return nil
 }
 
-// background는 기록의 표를 만들고 통문 발행을 돈다. 실패하면 30초 뒤 다시 한다.
+// background는 기록의 표를 만들고 MsgMan 발행을 돈다. 실패하면 30초 뒤 다시 한다.
 func background(ctx context.Context, logger *log.Logger) {
 	for ctx.Err() == nil {
 		if err := relay(ctx, logger); err != nil && ctx.Err() == nil {
-			logger.Printf("기록·통문: %v. 30초 뒤 다시 합니다", err)
+			logger.Printf("기록·MsgMan: %v. 30초 뒤 다시 합니다", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -70,7 +72,7 @@ func background(ctx context.Context, logger *log.Logger) {
 	}
 }
 
-// topics는 통문에 발행하는 기록의 종류와 주제다.
+// topics는 MsgMan에 발행하는 기록의 종류와 주제다.
 var topics = map[string]string{
 	"received":  "git.push.received",
 	"rejected":  "git.push.rejected",
@@ -78,22 +80,40 @@ var topics = map[string]string{
 	"not-ready": "git.publish.not-ready",
 }
 
-// publisher는 통문 클라이언트에서 쓰는 부분이다.
+// publisher는 공용 통문 클라이언트에서 쓰는 부분이다.
 type publisher interface {
 	Publish(context.Context, tongmun.Message) error
 	Close() error
 }
 
-// dial은 TONGMUN_CLIENT_* 환경변수로 통문에 접속한다. 시험에서는 바꿔 끼운다.
+// checkAddress는 MsgMan의 주소일 수 없는 것을 접속하기 전에 거른다. 나머지 꼴은 공용 클라이언트가 접속하기 전에 본다.
+// IP나 다른 이름으로 적은 통문은 이름만으로 알 수 없다. 그때는 서버 인증서의 CA와 이름 검증이 막는다.
+func checkAddress(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "wss" {
+		return errors.New("MsgMan 주소는 wss://<이름>:<포트>/ws 꼴이어야 합니다. 평문으로는 접속하지 않습니다")
+	}
+	name := strings.Split(strings.TrimSuffix(strings.ToLower(u.Hostname()), "."), ".")
+	service := name[0] == "tongmun" || name[0] == "tongmun-https"
+	if service && (len(name) == 1 || name[1] == "tongmun" && (len(name) == 2 || name[2] == "svc")) {
+		return errors.New("TONGMUN_CLIENT_URL이 통문 서비스를 가리킵니다. MsgMan의 주소로 바꾸세요")
+	}
+	return nil
+}
+
+// dial은 TONGMUN_CLIENT_* 환경변수로 MsgMan에 직접 접속한다. 주소가 틀리면 접속을 시도하지 않는다.
 var dial = func(ctx context.Context) (publisher, error) {
+	if err := checkAddress(os.Getenv("TONGMUN_CLIENT_URL")); err != nil {
+		return nil, err
+	}
 	ca, err := os.ReadFile(os.Getenv("TONGMUN_CLIENT_CA_FILE"))
 	roots := x509.NewCertPool()
 	if err != nil || !roots.AppendCertsFromPEM(ca) {
-		return nil, errors.New("통문 서버 CA를 읽지 못했습니다")
+		return nil, errors.New("MsgMan 서버 CA를 읽지 못했습니다")
 	}
 	cert, err := tls.LoadX509KeyPair(os.Getenv("TONGMUN_CLIENT_CERT_FILE"), os.Getenv("TONGMUN_CLIENT_KEY_FILE"))
 	if err != nil {
-		return nil, errors.New("통문 클라이언트 인증서를 읽지 못했습니다")
+		return nil, errors.New("MsgMan 클라이언트 인증서를 읽지 못했습니다")
 	}
 	var publish []string
 	for _, kind := range []string{"received", "rejected", "ready", "not-ready"} {
@@ -106,13 +126,13 @@ var dial = func(ctx context.Context) (publisher, error) {
 		Publish: publish, Subscribe: []string{}, RootCAs: roots, ClientCertificate: &cert,
 	})
 	if err != nil {
-		return nil, errors.New("통문에 접속하지 못했습니다")
+		return nil, errors.New("MsgMan에 접속하지 못했습니다")
 	}
 	return client, nil
 }
 
-// relay는 표를 만든 뒤, 통문 연결이 설정돼 있으면 아직 보내지 않은 기록을 순서대로 발행한다.
-// 통문이 접수한 기록에만 보낸 시각을 적는다. 접수 전에 끊기면 다음에 같은 ID로 다시 보낸다.
+// relay는 표를 만든 뒤, MsgMan 연결이 설정돼 있으면 아직 보내지 않은 기록을 순서대로 발행한다.
+// MsgMan이 접수한 기록에만 보낸 시각을 적는다. 접수 전에 끊기면 다음에 같은 ID로 다시 보낸다.
 func relay(ctx context.Context, logger *log.Logger) error {
 	conn, err := connect(ctx)
 	if err != nil {
@@ -131,7 +151,7 @@ func relay(ctx context.Context, logger *log.Logger) error {
 		return err
 	}
 	defer client.Close()
-	logger.Printf("통문에 접속했습니다")
+	logger.Printf("MsgMan에 접속했습니다")
 	for {
 		sent, err := flush(ctx, conn, client)
 		if err != nil {
@@ -183,7 +203,7 @@ func flush(ctx context.Context, conn *pgx.Conn, client publisher) (int, error) {
 		err := client.Publish(c, compose(o))
 		cancel()
 		if err != nil {
-			return i, errors.New("통문에 발행하지 못했습니다")
+			return i, errors.New("MsgMan에 발행하지 못했습니다")
 		}
 		if _, err := conn.Exec(ctx, `UPDATE pushman.events SET sent_at=clock_timestamp() WHERE id=$1`, o.id); err != nil {
 			return i, errors.New("보낸 시각을 적지 못했습니다")
@@ -192,7 +212,7 @@ func flush(ctx context.Context, conn *pgx.Conn, client publisher) (int, error) {
 	return len(pending), nil
 }
 
-// compose는 기록 한 건을 통문 메시지로 바꾼다. 값은 싣지 않는다. 기록에 값이 없기 때문이다.
+// compose는 기록 한 건을 MsgMan에 보낼 메시지로 바꾼다. 종류(kind)와 수신자를 적지 않으므로 MsgMan은 보고로 받는다. 값은 싣지 않는다. 기록에 값이 없기 때문이다.
 func compose(o outbound) tongmun.Message {
 	payload, _ := json.Marshal(map[string]any{
 		"repo": o.e.Repo, "ref": o.e.Ref, "old": o.e.Old, "new": o.e.New, "pusher": o.e.Pusher, "detail": o.e.Detail,

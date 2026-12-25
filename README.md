@@ -134,15 +134,15 @@ PostgreSQL의 `pushman.events` 표에 남긴다. 표는 `pushman serve`가 처�
 | `ready`, `not-ready` | 받은 가지의 끝이 공개할 준비가 됐는지. `detail`에 문제 목록과 판 표기 |
 | `export-started`, `exported`, `export-failed`, `export-refused` | 내보내기를 시작했다, 원격에 있다, 실패했다, 준비되지 않았거나 원격의 이력이 달라 하지 않았다. `export-started` 뒤에 같은 `new_rev`의 끝이 없으면 도는 중이거나 결과를 아직 모르는 것이다. 준비되지 않았거나 GitHub 자격이 없어 시작하지 않은 것의 기록은 그 끝이 아니다 |
 
-열은 `id`, `at`, `kind`, `repo`, `ref`, `old_rev`, `new_rev`, `pusher`(공개 키 줄의 설명), `detail`, `sent_at`(통문이 접수한 시각)이다. 비밀 값은 기록하지 않는다.
+열은 `id`, `at`, `kind`, `repo`, `ref`, `old_rev`, `new_rev`, `pusher`(공개 키 줄의 설명), `detail`, `sent_at`(MsgMan이 접수한 시각)이다. 비밀 값은 기록하지 않는다.
 
 ```sh
 kubectl -n postgres exec postgres-0 -- psql -U postgres -d pushman -c 'SELECT at, kind, repo, ref, pusher FROM pushman.events ORDER BY id DESC LIMIT 20'
 ```
 
-## 통문 연결
+## MsgMan 연결
 
-통문 연결을 설정하면 `received`, `rejected`, `ready`, `not-ready` 기록을 순서대로 [통문](https://github.com/tongmun/tongmun)에 발행한다. 설정하지 않으면 발행하지 않고 두 문은 그대로 돈다. 통문이 접수하지 못한 기록은 표에 남아 있다가 다시 접속했을 때 같은 ID로 보낸다.
+MsgMan 연결을 설정하면 `received`, `rejected`, `ready`, `not-ready` 기록을 순서대로 MsgMan에 발행한다. 클러스터 안의 MsgMan Service에 WSS 상호 TLS로 직접 붙고 통문을 거치지 않는다. 설정하지 않으면 발행하지 않고 두 문은 그대로 돈다. MsgMan이 접수하지 못한 기록은 표에 남아 있다가 다시 접속했을 때 같은 ID로 보낸다.
 
 | 주제 | 때 |
 |---|---|
@@ -151,15 +151,21 @@ kubectl -n postgres exec postgres-0 -- psql -U postgres -d pushman -c 'SELECT at
 | `git.publish.ready` | 받은 가지가 공개할 준비가 됐다 |
 | `git.publish.not-ready` | 받은 가지가 아직 준비되지 않았다 |
 
-메시지의 `id`는 `pushman-<기록 id>`, `subject`는 저장소 이름이다. `payload`에는 `repo`, `ref`, `old`, `new`, `pusher`, `detail`이 있다. PushMan은 구독하지 않는다.
+메시지의 `id`는 `pushman-<기록 id>`, `subject`는 저장소 이름이다. `payload`에는 `repo`, `ref`, `old`, `new`, `pusher`, `detail`이 있다. 수신자를 정하지 않은 보고다. PushMan은 구독하지 않는다.
 
-통문 관리자는 인스턴스 `pushman`에 위 네 주제의 발행을 승인하고(통문 README의 "승인과 철회"), 클라이언트 인증서를 발급해 Secret `pushman-tongmun`에 넣는다.
+메시지는 일어난 일을 알릴 뿐이다. Git의 푸시와 가져오기는 SSH로, GitHub로 내보내기는 PushMan이 직접 한다. 둘 다 MsgMan이나 통문을 지나지 않는다.
+
+관리자는 인스턴스 `pushman`에 위 네 주제의 발행을 승인하고([통문 README의 "승인과 철회"](https://github.com/tongmun/tongmun#승인과-철회). MsgMan은 같은 승인 목록을 본다), MsgMan이 신뢰하는 CA로 클라이언트 인증서를 발급해 Secret `pushman-tongmun`에 넣는다. Secret과 환경변수의 이름은 통문에 붙던 때의 것을 그대로 쓴다.
 
 | 키 | 내용 |
 |---|---|
-| `url` | 접속할 주소. 클러스터 안은 `wss://tongmun.tongmun.svc:8443/ws` |
-| `ca.crt` | 통문 서버 인증서를 발급한 CA |
+| `url` | MsgMan의 주소. 예: `wss://msgman.msgman.svc:8443/ws`. 환경에 맞게 바꾼다 |
+| `ca.crt` | MsgMan 서버 인증서를 발급한 CA. 서버 인증서의 DNS 이름은 `url`의 이름과 같아야 한다 |
 | `tls.crt`, `tls.key` | 승인된 URI SAN이 든 클라이언트 인증서와 개인 키 |
+
+평문 `ws` 주소와 통문 서비스의 주소(`tongmun.tongmun.svc` 등)로는 접속하지 않는다. 까닭을 로그에 적고 기록은 보내지 않은 채 둔다. 통문을 IP나 다른 이름으로 적은 것은 주소만으로 가려내지 못한다. 그때는 `ca.crt`와 이름 검증이 막으므로 `ca.crt`에는 MsgMan 서버의 CA만 넣는다. 두 서버의 인증서를 같은 CA가 발급했으면 이름 검증만 남는다.
+
+`url`은 파드가 뜰 때 읽는다. Secret을 고친 뒤에는 `kubectl -n pushman rollout restart statefulset/pushman`을 실행한다.
 
 ## Kubernetes에 올리기
 
@@ -216,7 +222,9 @@ read -rsp 'GitHub 토큰: ' t && printf '%s' "$t" | kubectl -n pushman create se
 
 ### 새 판으로 올리기와 되돌리기
 
-통문, PushMan, MDMan을 함께 올리면 통문을 먼저, MDMan을 나중에 올린다. 통문의 승인은 [위 네 주제](#통문-연결)의 발행 그대로다. 표와 원본 저장소의 꼴은 바뀌지 않는다.
+통문, MsgMan, PushMan, MDMan을 함께 올리면 통문과 MsgMan을 먼저, MDMan을 나중에 올린다. 승인은 [위 네 주제](#msgman-연결)의 발행 그대로다. 표와 원본 저장소의 꼴은 바뀌지 않는다.
+
+통문에 붙던 판에서 올리면 Secret `pushman-tongmun`의 `url`과 `ca.crt`를 [MsgMan의 것](#msgman-연결)으로 먼저 바꾼다. MsgMan이 신뢰하는 CA가 발급했고 URI SAN이 승인돼 있으면 클라이언트 인증서는 그대로 쓴다. 바꾸지 않고 올리면 Git은 그대로 돌고 발행만 막힌다. 밀린 기록은 바로잡은 뒤 같은 ID로 보낸다.
 
 1. 되돌릴 때 쓸 지금 이미지의 다이제스트를 적어 둔다.
 
@@ -263,7 +271,7 @@ kubectl -n pushman create configmap pushman-access --from-file=authorized_keys=<
 | `PUSHMAN_HOST_KEY` | SSH 호스트 개인 키 파일 |
 | `PUSHMAN_GITHUB_TOKEN_FILE` | GitHub 개인 토큰 파일. 없어도 뜬다 |
 | `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, `PGPASSFILE` | 기록을 둘 PostgreSQL |
-| `TONGMUN_CLIENT_URL`, `TONGMUN_CLIENT_INSTANCE`, `TONGMUN_CLIENT_CA_FILE`, `TONGMUN_CLIENT_CERT_FILE`, `TONGMUN_CLIENT_KEY_FILE` | 통문 연결. `TONGMUN_CLIENT_URL`이 없으면 접속하지 않는다 |
+| `TONGMUN_CLIENT_URL`, `TONGMUN_CLIENT_INSTANCE`, `TONGMUN_CLIENT_CA_FILE`, `TONGMUN_CLIENT_CERT_FILE`, `TONGMUN_CLIENT_KEY_FILE` | [MsgMan 연결](#msgman-연결). `TONGMUN_CLIENT_URL`이 없으면 접속하지 않는다 |
 
 ### 운영에서 알아 둘 것
 
@@ -281,7 +289,7 @@ kubectl -n pushman create configmap pushman-access --from-file=authorized_keys=<
 
 ## 검증 범위
 
-`artifacts/backend`에서 `go test ./...`를 실행하면 임시 폴더에 SSH 서버를 띄우고 실제 `git`과 `ssh`로 다음을 검사한다. 대부분은 기록을 파일로 바꿔 끼운다. 회귀 시험은 `pushman` 실행 파일을 빌드하고 임시 PostgreSQL을 띄워 두 문을 함께 검사하며, 필요한 도구가 없으면 건너뛴다(`go test -v`에서 보인다). 통문은 쓰지 않는다.
+`artifacts/backend`에서 `go test ./...`를 실행하면 임시 폴더에 SSH 서버를 띄우고 실제 `git`과 `ssh`로 다음을 검사한다. 대부분은 기록을 파일로 바꿔 끼운다. 회귀 시험은 `pushman` 실행 파일을 빌드하고 임시 PostgreSQL을 띄워 두 문을 함께 검사하며, 필요한 도구가 없으면 건너뛴다(`go test -v`에서 보인다). MsgMan은 시험이 띄우는 합성 서버로 대신하고 통문은 쓰지 않는다.
 
 | 대상 | 검사하는 것 |
 |---|---|
@@ -293,10 +301,11 @@ kubectl -n pushman create configmap pushman-access --from-file=authorized_keys=<
 | 내보내기 | 준비된 가지와 준비되지 않은 가지, 토큰이 없을 때, 토큰이 정한 상대에게만 가고 출력·기록·저장소 설정·환경에 남지 않음 |
 | 내보내기의 끊김 | 원격이 받기 전과 받은 뒤에 `pushman`을 SIGKILL로 죽였을 때, 남은 푸시가 도는 동안 다시 요청했을 때, 원격이 앞서 있거나 이력이 다르거나 닿지 않을 때, 끊긴 푸시를 원격이 늦게 마칠 때의 기록과 답. 신호로 끊었을 때 Git의 자식과 잠금이 남지 않음 |
 | 내려가기 | SIGTERM을 받은 뒤 받던 푸시와 도는 내보내기를 마치는 것, 멈춘 상대를 정한 시간 뒤에 끊는 것 |
+| MsgMan 연결 | 실제 클라이언트가 상호 TLS로 바로 붙어 등록하고 발행하는 것, 평문과 통문 서비스의 주소를 접속 전에 막는 것, 서버의 CA와 이름이 다르거나 클라이언트 인증서의 CA·기한·URI SAN이 틀릴 때 발행하지 않는 것, 설정이 없거나 막혔을 때도 푸시를 받고 밀린 기록을 나중에 보내는 것 |
 | 저장소 목록 | 못 읽을 줄이 있을 때 모두 막고, 줄과 까닭을 값 없이 로그에 적는 것 |
 | 정책 | 두 문의 사안별 성립 여부 |
 
-k3s에서 PostgreSQL에 기록하는 것과 파드를 지운 뒤 저장소와 기록이 남는 것을 따로 확인했다. 통문에 실제로 발행하는 것과 GitHub로 실제로 내보내는 것은 확인하지 않았다.
+k3s에서 PostgreSQL에 기록하는 것과 파드를 지운 뒤 저장소와 기록이 남는 것을 따로 확인했다. 실제 MsgMan에 발행하는 것과 GitHub로 실제로 내보내는 것은 확인하지 않았다.
 
 ## 명세 위치
 
@@ -307,7 +316,7 @@ k3s에서 PostgreSQL에 기록하는 것과 파드를 지운 뒤 저장소와 �
 | `yongol/cli/services/push/` | 세 명령의 업무 |
 | `yongol/cli/services/policy/` | 들어오는 문과 나가는 문의 정책 |
 | `yongol/cli/custom/pkg/secretscan/` | 비밀 감지기와 예시 값 규격 |
-| `yongol/cli/custom/pkg/gate/` | SSH 서버, 훅, 문서 확인, 내보내기, 기록, 통문 발행과 시험 |
+| `yongol/cli/custom/pkg/gate/` | SSH 서버, 훅, 문서 확인, 내보내기, 기록, MsgMan 발행과 시험 |
 | `yongol/cli/custom/go.mod` | 직접 의존성의 버전 |
 
 ## 라이선스

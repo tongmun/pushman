@@ -97,7 +97,7 @@ func launch(t *testing.T) *built {
 		t.Fatalf("빌드 실패: %v\n%s", err, out)
 	}
 
-	// 물려받은 PG·PUSHMAN·통문 설정을 쓰지 않는다. 환경은 여기 적은 것뿐이다.
+	// 물려받은 PG·PUSHMAN·MsgMan 설정을 쓰지 않는다. 환경은 여기 적은 것뿐이다.
 	base := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + root, "TMPDIR=" + root, "LC_ALL=C"}
 	sockets, err := os.MkdirTemp("/tmp", "pm") // 소켓 경로는 107바이트를 넘을 수 없다.
 	if err != nil {
