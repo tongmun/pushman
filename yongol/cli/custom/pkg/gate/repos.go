@@ -245,7 +245,17 @@ func (c *capped) Write(p []byte) (int, error) {
 
 // Funcs는 Tangdown 업무가 부르는 함수다.
 var Funcs = tm.Registry{
-	"Serve":  {Fn: Serve, Usage: "in: {}\nout: {}\n"},
-	"Hook":   {Fn: Hook, Usage: "in: {name: string}\nout: {}\n"},
-	"Export": {Fn: Export, Usage: "in: {repo: string, branch: string}\nout: {}\n"},
+	"WebEnabled":     {Fn: WebEnabled, Usage: "in: {}\n"},
+	"Serve":          {Fn: Serve, Usage: "in: {}\nout: {}\n"},
+	"Open":           {Fn: Open, Usage: "in: {}\nout: {}\n"},
+	"Close":          {Fn: Close, Usage: "in: {}\nout: {}\n"},
+	"Admit":          {Fn: Admit, Usage: "in: {email: string}\nout: {email: string}\n"},
+	"Page":           {Fn: Page, Usage: "in: {code: string, state: string, error: string, error-description: string, error-uri: string}\nout: {content: string, policy: string}\n"},
+	"ListRepos":      {Fn: ListRepos, Usage: "in: {}\nout: {repos: any}\n"},
+	"SavePolicy":     {Fn: SavePolicy, Usage: "in: {email: string, name: string, mode: string, version: int64, installation-id: int64, repository-id: int64}\nout: {version: int64}\n"},
+	"GitHubList":     {Fn: GitHubList, Usage: "in: {email: string}\nout: {enabled: bool, install-url: string, connected: bool, installations: any}\n"},
+	"GitHubStart":    {Fn: GitHubStart, Usage: "in: {email: string}\nout: {authorize-url: string}\n"},
+	"GitHubCallback": {Fn: GitHubCallback, Usage: "in: {email: string, code: string, state: string}\nout: {connected: bool}\n"},
+	"Hook":           {Fn: Hook, Usage: "in: {name: string}\nout: {}\n"},
+	"Export":         {Fn: Export, Usage: "in: {repo: string, branch: string}\nout: {}\n"},
 }

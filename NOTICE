@@ -9,6 +9,15 @@ PushMan의 자체 소스와 문서에는 MIT 라이선스가 적용된다. 전�
 해당 라이선스가 적용된다.
 
 직접 참조 (버전은 yongol/cli/custom/go.mod가 지정한다)
+- Gin — MIT
+  https://github.com/gin-gonic/gin
+- golang-jwt/jwt v5 — MIT
+  https://github.com/golang-jwt/jwt
+- golang.org/x/oauth2, golang.org/x/sys — BSD-3-Clause
+  https://cs.opensource.google/go/x/oauth2
+  https://cs.opensource.google/go/x/sys
+- Tangstd 오류 응답 — MIT
+  https://github.com/tangine/tangstd
 - 통문(Tongmun) Go SDK — MIT
   https://github.com/tongmun/tongmun
   github.com/tongmun/tongmun/go

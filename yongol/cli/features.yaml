@@ -15,3 +15,31 @@ features:
         path: "pushman export"
         desc: 공개할 준비가 된 가지 하나를 저장소 목록에 정한 원격으로 내보낸다.
         public: true
+  - id: web
+    name: 저장소 관리
+    desc: 통문이 확인한 관리자만 내부 원본과 반출 설정을 관리한다.
+    ops:
+      - op: ManagePage
+        path: GET /pushman/
+        desc: 원본 저장소 관리 화면.
+        public: true
+      - op: ListRepos
+        path: GET /api/pushman/repos
+        desc: 등록된 저장소의 정책과 최근 기록.
+        public: true
+      - op: SavePolicy
+        path: PUT /api/pushman/policy
+        desc: 저장소별 반출 방침 변경. 내보내기는 실행하지 않는다.
+        public: true
+      - op: GitHubList
+        path: GET /api/pushman/github
+        desc: 사용자가 허락한 GitHub 설치와 저장소.
+        public: true
+      - op: GitHubStart
+        path: POST /api/pushman/github/start
+        desc: GitHub 계정 연결을 위한 승인을 시작한다.
+        public: true
+      - op: GitHubCallback
+        path: POST /api/pushman/github/callback
+        desc: 통문 관리자가 승인한 GitHub 계정 연결을 마친다.
+        public: true

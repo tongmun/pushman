@@ -15,6 +15,33 @@ PushMan은 Git 원본 저장소를 갖고 책임지는 쿠버토문이다. Kuber
 
 판단에 LLM을 쓰지 않는다. 판정은 [Tangdown 정책](yongol/cli/services/policy/)이 한다. 책상에서 쓰는 [park-jun-woo/pushman](https://github.com/park-jun-woo/pushman)과는 다른 프로그램이다. [라이선스](LICENSE) · [제3자 고지](NOTICE)
 
+## 통문에서 저장소 관리하기
+
+**모든 파드의 Git 원본은 PushMan이다.** GitHub는 선택 사항이다. 연결하지 않거나 GitHub가 응답하지 않아도 내부 저장소의 목록·설정 조회, SSH 푸시와 가져오기는 계속된다.
+
+1. 관리자가 통문에 로그인하고 FrontMan의 MAN 탭에서 PushMan을 연다.
+2. 저장소를 검색하고 마지막 푸시와 반출 기록을 확인한다. 이 기록은 GitHub의 실시간 상태와 다를 수 있다.
+3. **내부 전용**을 선택하면 반출을 금지한다. **명시 반출**은 관리자가 따로 `pushman export`를 실행할 때만 허용한다. 기존 원격 또는 GitHub 계정에서 허용한 저장소를 고르고 **정책 저장**을 누른다. 설정만 바꿔서는 커밋이 전송되지 않는다.
+
+처음에는 등록 목록에 원격이 있는 저장소만 명시 반출이다. 정책을 한 번 저장하면 PostgreSQL의 `pushman.policies`가 우선한다. 다른 관리자가 먼저 고쳤다면 새 설정을 확인한 뒤 다시 결정한다. 앞선 반출의 결과가 아직 불분명하면 원격 변경을 막는다. 이때도 내부 전용 전환은 할 수 있다. 기존 원격에 대한 결과 확인은 계속한다.
+
+### 통문 관리자 설정
+
+- 기존 SSH 전용 설치는 그대로 쓸 수 있다. ConfigMap `pushman-access`의 선택 항목 `admin-emails`에 허용할 소문자 이메일을 쉼표로 구분해 지정하고 파드를 다시 띄우면 관리 서버도 시작한다. 비워 두면 웹 포트를 열지 않는다.
+- 통문의 서비스 목록에서 이름은 `pushman`, 그룹은 `MAN`, 원본은 `http://pushman-web.pushman.svc:8080`으로 등록한다. 허용한 사용자만 통문 HTTPS를 거쳐 `/pushman/`으로 들어온다. 통문에서 허용한 사람 중 PushMan 관리자 명단에 있는 사람만 조회하고 변경할 수 있다.
+- 신원을 담는 `X-Tongmun-Email`은 통문만 넣어야 한다. **NetworkPolicy를 집행하는 CNI에서 다른 파드의 접근이 실제 차단되는지 확인한 뒤** 관리자를 등록한다. 노드 자체에서 오는 접속은 이 정책만으로 막을 수 없다. 웹 포트를 외부로 노출하지 않는다. 갱신 요청은 통문이 보존한 HTTPS 출처와 호스트를 대조한다.
+- 웹 API는 `GET /api/pushman/repos`와 `PUT /api/pushman/policy`다. 반출 실행은 기존 명령으로만 한다. RoleMan의 위임 판정과 프론티어의 `tongctl` 정책 변경은 아직 지원하지 않는다.
+
+### GitHub App 연결하기
+
+관리 화면에서 새로 연결할 때 쓴다. 기존 개인 토큰 방식의 등록 원격은 그대로 사용할 수 있다.
+
+1. GitHub App에 필요한 저장소만 허용하고 Contents 읽기·쓰기를 지정한다. 사용자 승인 콜백은 `https://<통문 호스트>/pushman/`으로 등록한다. 설치 완료 시 별도 리디렉션은 사용하지 않는다.
+2. 기존 Secret `pushman-github`에 `app-slug`, `client-id`, `callback-url`, `client-secret`, `private-key`를 넣고 파드를 다시 띄운다. 기존 개인 토큰을 쓰고 있다면 `token`을 유지한다. 비밀 값은 저장소에 넣지 않는다. 외부 중계 계층에서도 콜백의 쿼리와 본문을 기록하지 않도록 한다.
+3. 화면에서 앱을 필요한 개인 계정과 조직에 설치하고 **GitHub 계정 연결**을 누른다. 사용자가 승인한 설치 중 쓰기 권한이 있는 활성 저장소만 선택할 수 있다. 조직의 모든 저장소를 자동으로 연결하지 않는다.
+
+계정 승인에는 일회용 상태값과 PKCE를 쓴다. 사용자 자격은 승인 시작부터 10분 동안 단일 파드 메모리에서만 유지한다. 만료되거나 파드를 재시작하면 다시 연결한다. 저장한 반출 설정은 그대로 유지된다. 명시 반출 때는 사용자 자격 대신 선택한 설치와 저장소 하나에 한정한 앱 토큰을 요청하고 저장소 이름과 ID를 대조한다. 설정을 내부 전용으로 바꾸어도 GitHub에 이미 보낸 이력은 남는다.
+
 ## 푸시하는 쪽
 
 표준 `git`과 SSH 키만 있으면 된다. 운영자가 공개 키와 저장소 이름을 등록해 두어야 한다([등록](#공개-키와-저장소-등록)).
@@ -113,15 +140,15 @@ remote: PushMan: main을(를) 받았습니다. GitHub에 공개할 준비가 됐
 kubectl -n pushman exec pushman-0 -- pushman export <저장소 이름> <가지>
 ```
 
-- 저장소 목록에 그 저장소의 내보낼 원격이 적혀 있어야 한다.
+- 명시 반출 방침과 반출할 원격이 필요하다. 저장소 목록의 원격이나 웹에서 연결한 GitHub App 저장소를 쓴다.
 - 가지의 끝이 나가는 문을 통과하지 못하면 내보내지 않고 까닭을 적는다.
 - 보내기 전에 원격의 가지를 읽는다. 이미 그 커밋이거나 그 커밋을 조상으로 가지면 보내지 않고 성공으로 적는다. 원격에만 있는 커밋이 있으면 거절한다. 강제로 덮어쓰지 않는다. 태그는 내보내지 않는다.
 - 한 저장소의 내보내기는 한 번에 하나만 돈다. 앞선 것이 끝나지 않았으면 30초까지 기다리고, 그래도 끝나지 않으면 하지 않는다.
 - 도중에 죽거나 연결이 끊겨 원격에 나갔는지 모르면 끝을 적지 않는다. `pushman serve`가 뜰 때와 30초마다 원격을 확인해 `exported`, `export-refused`, `export-failed` 중 하나로 적는다. 원격이 늦게 마칠 수 있으므로 원격에 없다는 것(`export-failed`)은 시작한 지 6분 남짓 지나야 적는다. 원격에 닿지 않으면 모르는 채로 두고 다시 본다. 확인만 하고 다시 내보내지는 않는다.
 - 결과를 모르는 내보내기가 있어도 같은 가지를 바로 다시 내보낼 수 있다. 원격에 닿으면 앞 건을 먼저 확인하고, 아직 원격에 없으면 앞 건을 열어 둔 채 새로 내보낸다. 원격에 닿지 않으면 내보내지 않는다. 앞선 푸시가 늦게 닿아도 강제가 아니므로 새로 내보낸 가지를 되돌리지 못한다. 같은 커밋을 다시 내보냈으면 끝 기록 하나가 앞 건까지 닫는다.
 - 결과를 모르는 사이에 저장소 목록에서 원격을 바꾸거나 뺀 것은 확인하지 않는다.
-- 원격이 `https://github.com/`으로 시작하면 **GitHub 개인 토큰**으로 인증한다. 토큰은 `PUSHMAN_GITHUB_TOKEN_FILE`이 가리키는 파일에서 Git이 물을 때만 읽는다. 환경변수, 명령 인자, 원격 주소, 저장소 설정, 출력, 기록에 값이 남지 않는다. 다른 주소로 내보낼 때는 토큰을 보내지 않는다.
-- 토큰 파일이 없으면 원격에 접속하지 않고 "GitHub 자격이 없습니다"로 실패한다. 받는 문과 준비 확인은 토큰 없이도 돈다.
+- 기존 목록의 원격이 `https://github.com/`으로 시작하면 **GitHub 개인 토큰**으로 인증한다. 토큰은 `PUSHMAN_GITHUB_TOKEN_FILE`이 가리키는 파일에서 Git이 물을 때만 읽는다. 환경변수, 명령 인자, 원격 주소, 저장소 설정, 출력, 기록에 값이 남지 않는다. 다른 주소로 내보낼 때는 토큰을 보내지 않는다.
+- 앱으로 연결한 원격에는 결과 확인용 읽기 토큰과 반출용 쓰기 토큰을 구분한다. 앱 자격이 없을 때 개인 토큰을 대신 쓰지 않는다. 받는 문과 준비 확인은 토큰 없이도 돈다.
 
 ## 기록
 
@@ -131,10 +158,11 @@ PostgreSQL의 `pushman.events` 표에 남긴다. 표는 `pushman serve`가 처�
 |---|---|
 | `rejected` | 들어오는 문에서 거절했다. `detail`에 사유와 걸린 곳(커밋, 파일, 줄, 기준) |
 | `received` | 가지나 태그의 변경을 받았다(지운 것 포함) |
+| `policy-changed` | 정책 변경과 함께 같은 트랜잭션에 기록한다. `pusher`는 관리자 이메일이고 `detail`은 변경 전후 정책이다. MsgMan에 발행하지 않는다 |
 | `ready`, `not-ready` | 받은 가지의 끝이 공개할 준비가 됐는지. `detail`에 문제 목록과 판 표기 |
 | `export-started`, `exported`, `export-failed`, `export-refused` | 내보내기를 시작했다, 원격에 있다, 실패했다, 준비되지 않았거나 원격의 이력이 달라 하지 않았다. `export-started` 뒤에 같은 `new_rev`의 끝이 없으면 도는 중이거나 결과를 아직 모르는 것이다. 준비되지 않았거나 GitHub 자격이 없어 시작하지 않은 것의 기록은 그 끝이 아니다 |
 
-열은 `id`, `at`, `kind`, `repo`, `ref`, `old_rev`, `new_rev`, `pusher`(공개 키 줄의 설명), `detail`, `sent_at`(MsgMan의 접수 응답을 받은 뒤 DB에 기록한 시각)이다. 비밀 값은 기록하지 않는다.
+열은 `id`, `at`, `kind`, `repo`, `ref`, `old_rev`, `new_rev`, `pusher`(공개 키 줄의 설명 또는 정책을 편집한 관리자 이메일), `detail`, `sent_at`(MsgMan의 접수 응답을 받은 뒤 DB에 기록한 시각)이다. 비밀 값은 기록하지 않는다.
 
 ```sh
 kubectl -n postgres exec postgres-0 -- psql -U postgres -d pushman -c 'SELECT at, kind, repo, ref, pusher FROM pushman.events ORDER BY id DESC LIMIT 20'
@@ -153,7 +181,7 @@ MsgMan 연결을 설정하면 `received`, `rejected`, `ready`, `not-ready` 기�
 
 메시지의 `id`는 `pushman-<기록 id>`, `subject`는 저장소 이름이다. `payload`에는 `repo`, `ref`, `old`, `new`, `pusher`, `detail`이 있다. 수신자를 정하지 않은 보고다. PushMan은 구독하지 않는다.
 
-메시지는 일어난 일을 알릴 뿐이다. Git의 푸시와 가져오기는 SSH로, GitHub로 내보내기는 PushMan이 직접 한다. 둘 다 MsgMan이나 통문을 지나지 않는다. 현재 PushMan은 별도 웹 화면·HTTPS API나 MsgMan 명령 구독을 제공하지 않는다.
+메시지는 일어난 일을 알릴 뿐이다. Git의 푸시와 가져오기는 SSH로, GitHub로 내보내기는 PushMan이 직접 한다. 둘 다 MsgMan이나 통문을 지나지 않는다. 통문은 관리 화면과 API를 중계한다. MsgMan 명령 구독은 없다.
 
 관리자는 인스턴스 `pushman`에 위 네 주제의 발행을 승인한다. 구독 목록은 비운다. 요청한 네 주제 중 하나라도 승인되지 않으면 등록 전체가 거절된다. [수동 승인](https://github.com/tongmun/tongmun#승인과-철회)과 [TRMan 관리](#자동-재연결과-승인-확인)는 구분한다. MsgMan이 신뢰하는 CA로 클라이언트 인증서를 발급해 Secret `pushman-tongmun`에 넣는다. Secret과 환경변수의 이름은 통문에 붙던 때의 것을 그대로 쓴다.
 
@@ -184,7 +212,7 @@ MsgMan은 승인 범위 안에서 일부 주제만 등록할 수 있다. [TRMan�
 | 경로 | 내용 |
 |---|---|
 | `Dockerfile` | 이미지. `git`이 든 Alpine에 미리 빌드한 정적 실행 파일을 담고 루트가 아닌 사용자(65532)로 돈다 |
-| `k8s/pushman/` | 네임스페이스 `pushman`, StatefulSet(저장소 요청 5Gi), Service(NodePort 30022) |
+| `k8s/pushman/` | 네임스페이스 `pushman`, StatefulSet(저장소 요청 5Gi), SSH NodePort 30022, 관리용 ClusterIP 8080과 NetworkPolicy |
 
 1. 커밋한 상태에서 이미지를 만들고, 커밋을 이름표로 붙여 클러스터가 받을 수 있는 저장소에 올린다. 이미 쓴 이름표(`0.1.0` 등)는 덮어쓰지 않는다.
 
@@ -222,7 +250,7 @@ kubectl -n pushman get pods -l app.kubernetes.io/name=pushman -o jsonpath='{rang
 
 `diff`와 마지막 줄에 1에서 적은 다이제스트가 보여야 한다.
 
-6. GitHub로 내보내려면 개인 토큰을 Secret `pushman-github`의 `token` 키에 넣는다. 세분화된 토큰이면 내보낼 저장소만 고르고 Contents 읽기·쓰기 권한만 준다. 아래 명령은 값을 화면과 셸 기록에 남기지 않는다.
+6. 기존 개인 토큰 방식으로 내보낼 때만 개인 토큰을 Secret `pushman-github`의 `token` 키에 넣는다. 세분화된 토큰이면 내보낼 저장소만 고르고 Contents 읽기·쓰기 권한만 준다. 아래 명령은 값을 화면과 셸 기록에 남기지 않는다.
 
 ```sh
 read -rsp 'GitHub 토큰: ' t && printf '%s' "$t" | kubectl -n pushman create secret generic pushman-github --from-file=token=/dev/stdin; unset t
@@ -232,7 +260,7 @@ read -rsp 'GitHub 토큰: ' t && printf '%s' "$t" | kubectl -n pushman create se
 
 ### 새 판으로 올리기와 되돌리기
 
-통문, MsgMan, PushMan, MDMan을 함께 올리면 통문과 MsgMan을 먼저, MDMan을 나중에 올린다. 승인은 [위 네 주제](#msgman-연결)의 발행 그대로다. 표와 원본 저장소의 꼴은 바뀌지 않는다.
+통문, MsgMan, PushMan, MDMan을 함께 올리면 통문과 MsgMan을 먼저, MDMan을 나중에 올린다. 승인은 [위 네 주제](#msgman-연결)의 발행 그대로다. 원본 저장소는 그대로 두고 정책 표를 추가한다. 이전 판은 새 정책을 읽지 못하므로 되돌리기 전에는 반출을 멈추고 목록의 원격과 권한을 다시 점검한다.
 
 통문에 붙던 판에서 올리면 Secret `pushman-tongmun`의 `url`과 `ca.crt`를 [MsgMan의 것](#msgman-연결)으로 먼저 바꾼다. MsgMan이 신뢰하는 CA가 발급했고 URI SAN이 승인돼 있으면 클라이언트 인증서는 그대로 쓴다. 바꾸지 않고 올리면 Git은 그대로 돌고 발행만 막힌다. 밀린 기록은 바로잡은 뒤 같은 ID로 보낸다.
 
@@ -247,7 +275,7 @@ kubectl -n pushman get pod pushman-0 -o jsonpath='{.status.containerStatuses[0].
 
 ### 공개 키와 저장소 등록
 
-ConfigMap `pushman-access`에 두 파일을 둔다. 둘 다 비밀이 아니다. 접속할 때마다 읽으므로 고치면 다시 띄우지 않아도 1~2분 안에 반영된다.
+ConfigMap `pushman-access`의 필수 파일은 두 개다. 이 둘은 접속할 때마다 읽으므로 고치면 다시 띄우지 않아도 1~2분 안에 반영된다. 관리 화면을 쓴다면 아래 명령의 생성·수정 양쪽에 `--from-file=admin-emails=<관리자 목록 파일>`도 포함한다. 이 항목은 환경변수라서 파드를 다시 띄워야 반영된다.
 
 | 키 | 내용 |
 |---|---|
@@ -263,7 +291,7 @@ park-jun-woo/notes
 - 이름은 영문자, 숫자, `.`, `_`, `-`로 된 한 마디 또는 `/`로 나눈 두 마디다. `.git`으로 끝날 수 없다.
 - 목록에 있는 저장소만 받는다. 없던 저장소는 `/data/repos/<이름>.git`에 bare 저장소로 만든다.
 - 목록에서 빼도 저장소는 지우지 않는다. 받지 않을 뿐이다.
-- 내보낼 원격을 적지 않은 저장소는 내보내지 않는다. 원격 주소에 비밀번호를 적거나 `http`·`https` 주소에 `@`로 사용자나 토큰을 적으면 목록 전체를 읽지 않는다.
+- 원격을 적지 않고 GitHub App으로도 연결하지 않은 저장소는 내보내지 않는다. 원격 주소에 비밀번호를 적거나 `http`·`https` 주소에 `@`로 사용자나 토큰을 적으면 목록 전체를 읽지 않는다.
 
 ```sh
 kubectl -n pushman create configmap pushman-access --from-file=authorized_keys=<공개 키 파일> --from-file=repos=<목록 파일>
@@ -280,6 +308,9 @@ kubectl -n pushman create configmap pushman-access --from-file=authorized_keys=<
 | `PUSHMAN_REPOS`, `PUSHMAN_AUTHORIZED_KEYS` | 저장소 목록과 공개 키 목록 파일 |
 | `PUSHMAN_HOST_KEY` | SSH 호스트 개인 키 파일 |
 | `PUSHMAN_GITHUB_TOKEN_FILE` | GitHub 개인 토큰 파일. 없어도 뜬다 |
+| `PUSHMAN_ADMIN_EMAILS` | 쉼표로 구분한 관리자의 이메일. 비어 있으면 SSH만 사용 |
+| `PUSHMAN_GITHUB_APP_SLUG`, `PUSHMAN_GITHUB_CLIENT_ID`, `PUSHMAN_GITHUB_CALLBACK_URL` | 선택 사항인 GitHub App의 이름과 클라이언트 ID, HTTPS 콜백 주소 |
+| `PUSHMAN_GITHUB_CLIENT_SECRET_FILE`, `PUSHMAN_GITHUB_PRIVATE_KEY_FILE` | GitHub App의 클라이언트 비밀과 RSA 개인 키 파일 경로 |
 | `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, `PGPASSFILE` | 기록을 둘 PostgreSQL |
 | `TONGMUN_CLIENT_URL`, `TONGMUN_CLIENT_INSTANCE`, `TONGMUN_CLIENT_CA_FILE`, `TONGMUN_CLIENT_CERT_FILE`, `TONGMUN_CLIENT_KEY_FILE` | [MsgMan 연결](#msgman-연결). `TONGMUN_CLIENT_URL`이 없으면 접속하지 않는다 |
 
@@ -307,6 +338,7 @@ kubectl -n pushman create configmap pushman-access --from-file=authorized_keys=<
 | 들어오는 문 | 중간 커밋의 비밀, 커밋 메시지의 토큰, 가지 둘 가운데 하나에 든 비밀, 거절 뒤 저장소에 남는 것이 없음, 출력과 기록에 값이 없음, 기록할 곳이 없을 때 거절 |
 | 우회 길 | 대체 객체, 태그와 커밋 머리의 비밀, 파일을 바로 가리키는 태그, 긴 줄의 끝, 특수한 파일 이름 |
 | 접속 | 등록되지 않은 키, 목록에 없는 저장소, 다른 명령, 가져오기 |
+| 관리 화면과 API | 통문 신원·출처 확인, 권한 제한, 동시 변경 충돌, 정책 변경 기록과 반출 차단, 모의 GitHub 권한과 설치 토큰 |
 | 나가는 문 | 문서가 없을 때, 판이 다를 때, NOTICE가 없거나 의존성이 빠졌을 때, 준비됐을 때, 태그의 판이 다를 때 |
 | 내보내기 | 준비된 가지와 준비되지 않은 가지, 토큰이 없을 때, 토큰이 정한 상대에게만 가고 출력·기록·저장소 설정·환경에 남지 않음 |
 | 내보내기의 끊김 | 원격이 받기 전과 받은 뒤에 `pushman`을 SIGKILL로 죽였을 때, 남은 푸시가 도는 동안 다시 요청했을 때, 원격이 앞서 있거나 이력이 다르거나 닿지 않을 때, 끊긴 푸시를 원격이 늦게 마칠 때의 기록과 답. 신호로 끊었을 때 Git의 자식과 잠금이 남지 않음 |
@@ -324,6 +356,7 @@ k3s에서 PostgreSQL에 기록하는 것과 파드를 지운 뒤 저장소와 �
 | `yongol/manifest.yaml` | 프로젝트 이름, 판, 생성 대상 |
 | `yongol/cli/features.yaml`, `yongol/cli/api/opencli.yaml` | 기능과 명령(`serve`, `hook`, `export`) |
 | `yongol/cli/services/push/` | 세 명령의 업무 |
+| `yongol/cli/api/openapi.yaml`, `yongol/cli/services/web/` | 웹 관리 계약과 업무 |
 | `yongol/cli/services/policy/` | 들어오는 문과 나가는 문의 정책 |
 | `yongol/cli/custom/pkg/secretscan/` | 비밀 감지기와 예시 값 규격 |
 | `yongol/cli/custom/pkg/gate/` | SSH 서버, 훅, 문서 확인, 내보내기, 기록, MsgMan 발행과 시험 |

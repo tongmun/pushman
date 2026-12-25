@@ -18,7 +18,7 @@ import (
 
 var branchName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
 
-// Export는 가지 하나를 저장소 목록에 정한 원격으로 내보낸다. 이 명령을 실행하는 것이 그 한 번의 결정이다.
+// Export는 가지 하나를 반출 정책이나 저장소 목록에 정한 원격으로 내보낸다. 이 명령을 실행하는 것이 그 한 번의 결정이다.
 // 가지의 끝이 공개할 준비가 되지 않았으면 내보내지 않는다. 강제로 덮어쓰지 않는다.
 func Export(c tm.Context, b tm.Backing) error {
 	name, err := tm.Arg[string](c, b, "repo")
@@ -44,9 +44,6 @@ func export(ctx context.Context, name, branch string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if r.Export == "" {
-		return fmt.Errorf("저장소 목록에 %s의 내보낼 원격이 없습니다", name)
-	}
 	if !branchName.MatchString(branch) || strings.Contains(branch, "..") || strings.HasSuffix(branch, "/") || strings.HasSuffix(branch, ".lock") {
 		return errors.New("가지 이름을 확인하세요")
 	}
@@ -67,17 +64,37 @@ func export(ctx context.Context, name, branch string, out io.Writer) error {
 		return err
 	}
 	defer lock.Close()
-	env, noToken := exportEnv(r.Export)
+	// 정책은 잠근 뒤에 읽는다. savePolicy도 같은 잠금을 쥐므로 내보내는 동안 바뀌지 않는다.
+	p, err := loadPolicy(ctx, st, name)
+	if err != nil {
+		return errors.New("반출 정책을 읽을 수 없어 내보내지 않았습니다")
+	}
+	if p.forbids() {
+		return fmt.Errorf("%s의 반출 정책이 내부 전용이어서 내보내지 않았습니다", name)
+	}
+	r = p.apply(r)
+	if r.Export == "" {
+		return fmt.Errorf("저장소 목록에 %s의 내보낼 원격이 없습니다", name)
+	}
 	open, err := st.unfinished(ctx)
 	if err != nil {
 		return errors.New("기록을 읽을 수 없어 내보내지 않았습니다")
 	}
 	pending := false
+	var env []string
+	var noToken error
 	for _, s := range open {
 		if !s.of(r) || s.e.Ref != ref {
 			continue
 		}
 		state := unknown
+		if env == nil && noToken == nil {
+			asking, cancel := context.WithTimeout(ctx, settleLimit)
+			var done func()
+			env, done, noToken = p.env(asking, r.Export, false)
+			cancel()
+			defer done()
+		}
 		if noToken == nil {
 			if state, err = settle(ctx, st, r, env, s, false); err != nil {
 				return err
@@ -97,7 +114,7 @@ func export(ctx context.Context, name, branch string, out io.Writer) error {
 			return nil
 		}
 	}
-	return ship(ctx, st, r, lock, env, noToken, pending, branch, tip, out)
+	return ship(ctx, st, r, lock, p, pending, branch, tip, out)
 }
 
 // exportWait는 같은 저장소의 앞선 내보내기를 기다리는 시간이다.
@@ -105,7 +122,7 @@ const exportWait = 30 * time.Second
 
 // ship은 가지의 끝을 판정해 내보내고 기록한다. 원격에 나갔는지 모르면 끝을 적지 않는다. settling이 원격을 보고 적는다.
 // pending은 이 가지의 앞선 내보내기가 아직 원격에 닿을 수 있다는 것이다. 이번 것이 실패해도 원격에 나갈 수 있으므로 실패로 적지 않는다.
-func ship(ctx context.Context, st store, r repository, lock *os.File, env []string, noToken error, pending bool, branch, tip string, out io.Writer) error {
+func ship(ctx context.Context, st store, r repository, lock *os.File, p repoPolicy, pending bool, branch, tip string, out io.Writer) error {
 	name, ref := r.Name, "refs/heads/"+branch
 	ready, problems, marks := judge(ctx, r.Dir, nil, tip, r.Name)
 	if ctx.Err() != nil {
@@ -129,9 +146,18 @@ func ship(ctx context.Context, st store, r repository, lock *os.File, env []stri
 		}
 		return errors.New("내보내지 않았습니다")
 	}
+	// 쓰기 자격은 공개 준비 판정을 통과한 뒤에만 요청한다.
+	asking, cancel := context.WithTimeout(ctx, settleLimit)
+	env, done, noToken := p.env(asking, r.Export, true)
+	cancel()
+	defer done()
 	if noToken != nil {
 		finish("export-failed", reasonNoToken)
-		fmt.Fprintf(out, "%s %s: 내보내지 못했습니다. GitHub 자격이 없습니다(PUSHMAN_GITHUB_TOKEN_FILE이 가리키는 파일).\n", name, branch)
+		where := "PUSHMAN_GITHUB_TOKEN_FILE이 가리키는 파일"
+		if errors.Is(noToken, errNoApp) {
+			where = "GitHub App의 설치와 저장소 연결"
+		}
+		fmt.Fprintf(out, "%s %s: 내보내지 못했습니다. GitHub 자격이 없습니다(%s).\n", name, branch, where)
 		return noToken
 	}
 	if err := st.record(ctx, event{"export-started", name, ref, "", tip, "", detail}); err != nil {

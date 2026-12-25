@@ -6,6 +6,6 @@ FROM alpine:3.21
 RUN apk add --no-cache git ca-certificates
 COPY artifacts/backend/pushman /usr/local/bin/pushman
 USER 65532:65532
-EXPOSE 2222
+EXPOSE 2222 8080
 ENTRYPOINT ["/usr/local/bin/pushman"]
 CMD ["serve"]

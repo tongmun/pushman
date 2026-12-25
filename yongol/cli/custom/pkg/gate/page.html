@@ -1,0 +1,1145 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>PushMan 저장소 관리</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f4f6f5;
+  --surface: #ffffff;
+  --sunken: #f8faf9;
+  --ink: #16211f;
+  --muted: #586561;
+  --line: #dfe5e3;
+  --line-strong: #83918d;
+  --teal: #0f766e;
+  --teal-dark: #0a5a54;
+  --teal-soft: #e6f3f1;
+  --teal-line: #a9d3cd;
+  --amber: #7d4c00;
+  --amber-soft: #fdf5e4;
+  --amber-line: #ecd29a;
+  --red: #a1281f;
+  --red-soft: #fcf0ee;
+  --red-line: #eebfb9;
+  --radius: 12px;
+  --shadow: 0 1px 2px rgba(22, 33, 31, .05), 0 6px 20px rgba(22, 33, 31, .04);
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--ink);
+  font: 15px/1.6 Pretendard, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", system-ui, sans-serif;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+h1, h2, h3, p, ul, dl, dd { margin: 0; }
+ul { padding: 0; list-style: none; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+legend { padding: 0; }
+:focus-visible { outline: 3px solid rgba(15, 118, 110, .45); outline-offset: 2px; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.muted { color: var(--muted); }
+.small { font-size: 13px; }
+
+/* 상단 */
+.topbar { background: var(--surface); border-bottom: 1px solid var(--line); }
+.topbar-in {
+  display: flex; align-items: center; gap: 12px;
+  max-width: 1280px; min-height: 64px; margin: 0 auto; padding: 10px 24px;
+}
+.logo { flex: none; width: 34px; height: 34px; color: var(--teal); }
+.brand { flex: 1; min-width: 0; }
+.brand h1 { font-size: 17px; line-height: 1.3; letter-spacing: -.01em; }
+.brand p { color: var(--muted); font-size: 13px; line-height: 1.4; }
+
+/* 버튼 */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 40px; padding: 7px 15px;
+  border: 1px solid var(--line-strong); border-radius: 8px;
+  background: var(--surface); font-weight: 600; font-size: 14px; line-height: 1.4;
+  text-decoration: none; color: var(--ink);
+  transition: background-color .12s, border-color .12s;
+}
+.btn:hover:not(:disabled) { background: var(--sunken); border-color: var(--teal); }
+.btn:disabled { color: #75827e; border-color: var(--line); background: var(--sunken); }
+.btn.primary { border-color: var(--teal); background: var(--teal); color: #fff; }
+.btn.primary:hover:not(:disabled) { background: var(--teal-dark); border-color: var(--teal-dark); }
+.btn.primary:disabled { border-color: #d3dbd8; background: #e3e9e7; color: #62706b; }
+.btn.danger { border-color: var(--red); color: var(--red); }
+
+/* 배치 */
+.page { max-width: 1280px; margin: 0 auto; padding: 24px; }
+.workspace { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); gap: 20px; align-items: start; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+.side { display: grid; gap: 16px; min-width: 0; }
+
+/* 전체 상태 */
+.state { padding: 72px 24px; text-align: center; }
+.state h2 { font-size: 20px; letter-spacing: -.01em; }
+.state p { max-width: 460px; margin: 8px auto 0; color: var(--muted); }
+.state .btn { margin-top: 20px; }
+
+/* 목록 */
+.list-head { padding: 18px 18px 14px; border-bottom: 1px solid var(--line); }
+.list-title { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.list-title h2 { font-size: 16px; }
+.field {
+  width: 100%; min-height: 42px; padding: 8px 12px;
+  border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface);
+}
+.field:focus { border-color: var(--teal); }
+.field::placeholder { color: #66736f; opacity: 1; }
+.filters { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-top: 10px; padding: 4px; border-radius: 9px; background: #edf1ef; }
+.filters button { min-height: 34px; padding: 4px 6px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; }
+.filters button[aria-pressed="true"] { background: var(--surface); color: var(--teal-dark); box-shadow: 0 1px 3px rgba(22, 33, 31, .14); }
+.repos { max-height: calc(100vh - 390px); min-height: 220px; overflow-y: auto; padding: 8px; }
+.repo {
+  display: grid; gap: 5px; width: 100%; padding: 12px;
+  border: 1px solid transparent; border-radius: 9px; background: transparent; text-align: left;
+}
+.repo:hover { background: var(--sunken); }
+.repo[aria-current="true"] { border-color: var(--teal-line); background: var(--teal-soft); }
+.repo-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.repo-name { min-width: 0; font-weight: 650; line-height: 1.45; }
+.repo-sub { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.list-empty { padding: 36px 16px; text-align: center; color: var(--muted); }
+.list-empty strong { display: block; color: var(--ink); }
+.list-empty .btn { margin-top: 14px; }
+.bone { height: 62px; margin: 4px; border-radius: 9px; background: #edf1ef; animation: pulse 1.3s ease-in-out infinite alternate; }
+@keyframes pulse { to { opacity: .45; } }
+
+.badge {
+  flex: none; display: inline-block; padding: 2px 8px; border: 1px solid var(--line);
+  border-radius: 6px; background: var(--surface); color: var(--muted); font-size: 12px; font-weight: 650; line-height: 1.5;
+}
+.badge.manual { border-color: var(--teal-line); background: var(--teal-soft); color: var(--teal-dark); }
+.sync { display: inline-flex; align-items: center; gap: 7px; }
+.sync::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #82908b; }
+.sync.done::before { background: var(--teal); }
+.sync.new::before { background: #c47a08; }
+.sync.none::before { background: transparent; border: 2px solid #82908b; }
+
+/* GitHub 연동 */
+.gh { padding: 16px 18px; }
+.gh h2 { font-size: 15px; }
+.gh-body { display: grid; gap: 10px; margin-top: 6px; color: var(--muted); font-size: 14px; }
+.gh-body .error { color: var(--red); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* 상세 */
+.detail { min-width: 0; }
+.detail-empty { padding: 110px 24px; text-align: center; }
+.detail-empty h2 { font-size: 18px; }
+.detail-empty p { margin-top: 6px; color: var(--muted); }
+.detail-head { padding: 24px 28px 20px; }
+.back { display: none; margin-bottom: 14px; }
+.title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.title-row h2 { min-width: 0; font-size: 23px; line-height: 1.35; letter-spacing: -.02em; }
+.title-row h2:focus { outline: none; }
+.facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--sunken); }
+.facts > div { padding: 14px 28px; }
+.facts > div:nth-child(even) { border-left: 1px solid var(--line); }
+.facts > div:nth-child(n+3) { border-top: 1px solid var(--line); }
+.facts dt { color: var(--muted); font-size: 13px; }
+.facts dd { font-weight: 600; }
+.facts dd.sub { color: var(--muted); font-size: 13px; font-weight: 400; }
+.section { padding: 24px 28px; }
+.section h3 { font-size: 16px; }
+.section > p { margin-top: 2px; color: var(--muted); font-size: 14px; }
+.choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+.choice {
+  display: flex; align-items: flex-start; gap: 11px; padding: 15px;
+  border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); cursor: pointer;
+}
+.choice:hover { border-color: var(--teal); }
+.choice:has(input:checked) { border-color: var(--teal); background: var(--teal-soft); box-shadow: inset 0 0 0 1px var(--teal); }
+.choice:has(input:disabled) { cursor: not-allowed; border-color: var(--line); background: var(--sunken); color: var(--muted); box-shadow: none; }
+.choice:has(input:focus-visible) { outline: 3px solid rgba(15, 118, 110, .45); outline-offset: 2px; }
+.choice input:focus-visible, .pick input:focus-visible { outline: none; }
+input[type="radio"] { flex: none; width: 18px; height: 18px; margin: 3px 0 0; accent-color: var(--teal); }
+.choice span { min-width: 0; }
+.choice strong, .choice small { display: block; }
+.choice small { margin-top: 2px; color: var(--muted); font-size: 13px; line-height: 1.55; }
+.target { margin-top: 26px; }
+.target legend { font-size: 15px; font-weight: 700; }
+.picker { margin-top: 14px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--sunken); }
+.picked { padding-bottom: 12px; }
+.pick-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.pick-tools label { display: block; margin-bottom: 4px; font-size: 13px; font-weight: 600; }
+.picks { max-height: 270px; margin: 12px 0; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.pick { display: flex; align-items: flex-start; gap: 10px; padding: 10px 13px; cursor: pointer; }
+.pick:hover { background: var(--sunken); }
+.pick:has(input:checked) { background: var(--teal-soft); font-weight: 600; }
+.pick:has(input:focus-visible) { outline: 3px solid rgba(15, 118, 110, .45); outline-offset: -3px; }
+.picks li + li { border-top: 1px solid var(--line); }
+.picks-note { padding: 18px; color: var(--muted); text-align: center; font-size: 14px; }
+
+/* 알림 */
+.notice { padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--sunken); }
+.notice strong { display: block; }
+.notice p { font-size: 14px; }
+.notice .actions { margin-top: 12px; }
+.notice.ok { border-color: var(--teal-line); background: var(--teal-soft); }
+.notice.ok strong { color: var(--teal-dark); }
+.notice.warn { border-color: var(--amber-line); background: var(--amber-soft); }
+.notice.warn strong { color: var(--amber); }
+.notice.bad { border-color: var(--red-line); background: var(--red-soft); }
+.notice.bad strong { color: var(--red); }
+#banner:not(:empty) { margin-bottom: 16px; }
+#notice:not(:empty) { padding: 0 28px 20px; }
+
+/* 저장 */
+.savebar {
+  position: sticky; bottom: 0; display: flex; align-items: center; gap: 16px;
+  padding: 16px 28px; border-top: 1px solid var(--line);
+  border-radius: 0 0 var(--radius) var(--radius); background: var(--surface);
+}
+.save-text { flex: 1; min-width: 0; }
+.save-text strong { display: block; font-size: 14px; }
+.save-text span { display: block; color: var(--muted); font-size: 13px; }
+
+.toast {
+  pointer-events: none;
+  position: fixed; left: 50%; bottom: 28px; z-index: 5; transform: translateX(-50%);
+  width: max-content; max-width: calc(100vw - 32px); padding: 12px 18px;
+  border-radius: 9px; background: #16302c; color: #fff; font-weight: 600; font-size: 14px;
+  box-shadow: 0 8px 28px rgba(22, 33, 31, .25);
+}
+dialog { width: min(430px, calc(100vw - 32px)); padding: 24px; border: 1px solid var(--line); border-radius: 14px; color: var(--ink); box-shadow: 0 20px 60px rgba(22, 33, 31, .25); }
+dialog::backdrop { background: rgba(22, 33, 31, .42); }
+dialog h2 { font-size: 18px; }
+dialog p { margin: 6px 0 20px; color: var(--muted); }
+dialog .actions { justify-content: flex-end; }
+
+@media (max-width: 860px) {
+  .topbar-in { padding: 10px 16px; }
+  .page { padding: 16px; }
+  .workspace { grid-template-columns: minmax(0, 1fr); }
+  .repos { max-height: none; min-height: 0; }
+  body[data-view="list"] .detail { display: none; }
+  body[data-view="detail"] .side { display: none; }
+  .back { display: inline-flex; }
+  .detail-head { padding: 18px 18px 16px; }
+  .facts > div { padding: 12px 18px; }
+  .section { padding: 20px 18px; }
+  #notice:not(:empty) { padding: 0 18px 18px; }
+  .savebar { padding: 14px 18px; }
+  .field { font-size: 16px; }
+}
+@media (max-width: 560px) {
+  .brand p { display: none; }
+  .choices, .pick-tools, .facts { grid-template-columns: minmax(0, 1fr); }
+  .facts > div:nth-child(even) { border-left: 0; }
+  .facts > div:nth-child(n+2) { border-top: 1px solid var(--line); }
+  .savebar { flex-direction: column; align-items: stretch; gap: 10px; }
+  .savebar .actions .btn { flex: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+</style>
+</head>
+<body data-view="list">
+<header class="topbar">
+  <div class="topbar-in">
+    <svg class="logo" viewBox="0 0 34 34" aria-hidden="true" focusable="false">
+      <rect width="34" height="34" rx="9" fill="currentColor"/>
+      <path d="M10 25V9h8a5 5 0 0 1 0 10h-8" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <div class="brand">
+      <h1>PushMan</h1>
+      <p>저장소 보관과 반출 정책</p>
+    </div>
+    <button class="btn" type="button" id="refresh">새로 고침</button>
+  </div>
+</header>
+
+<main class="page">
+  <noscript><p class="notice warn">이 화면을 쓰려면 브라우저에서 JavaScript를 켜야 합니다.</p></noscript>
+  <div id="banner" aria-live="polite"></div>
+  <section class="panel state" id="gate" aria-live="polite" hidden></section>
+
+  <div class="workspace" id="workspace">
+    <div class="side">
+      <section class="panel" aria-labelledby="list-heading">
+        <div class="list-head">
+          <div class="list-title">
+            <h2 id="list-heading">저장소</h2>
+            <span class="muted small" id="count" role="status"></span>
+          </div>
+          <label class="sr-only" for="search">저장소 검색</label>
+          <input class="field" id="search" type="search" placeholder="저장소 이름, GitHub 원격 검색" autocomplete="off" spellcheck="false">
+          <div class="filters" id="filters" role="group" aria-label="정책으로 거르기">
+            <button type="button" data-filter="all" aria-pressed="true">전체</button>
+            <button type="button" data-filter="internal" aria-pressed="false">내부 전용</button>
+            <button type="button" data-filter="manual" aria-pressed="false">명시 반출</button>
+          </div>
+        </div>
+        <div class="repos" id="repos"></div>
+      </section>
+      <section class="panel gh" aria-labelledby="gh-heading">
+        <h2 id="gh-heading">GitHub 연동 <span class="muted small">선택 기능</span></h2>
+        <div class="gh-body" id="gh-card" aria-live="polite"></div>
+      </section>
+    </div>
+
+    <section class="panel detail" aria-label="저장소 상세">
+      <div class="detail-empty" id="detail-empty">
+        <h2>저장소를 선택하세요</h2>
+        <p>푸시와 반출 기록을 확인하고 반출 정책을 바꿀 수 있습니다.</p>
+      </div>
+      <div id="detail" hidden>
+        <div class="detail-head">
+          <button class="btn back" type="button" id="back">목록으로</button>
+          <div class="title-row">
+            <h2 id="d-name" tabindex="-1"></h2>
+            <span class="badge" id="d-mode"></span>
+          </div>
+        </div>
+        <dl class="facts">
+          <div><dt>동기화 상태</dt><dd><span class="sync" id="d-sync"></span></dd><dd class="sub" id="d-sync-note"></dd></div>
+          <div><dt>GitHub 원격</dt><dd id="d-remote"></dd><dd class="sub" id="d-remote-note"></dd></div>
+          <div><dt>마지막 푸시</dt><dd id="d-push"></dd></div>
+          <div><dt>마지막 반출</dt><dd id="d-export"></dd></div>
+        </dl>
+        <div class="section">
+          <h3 id="policy-heading">반출 정책</h3>
+          <p>저장소를 GitHub로 내보낼 수 있는지 정합니다.</p>
+          <fieldset id="policy" aria-labelledby="policy-heading">
+            <div class="choices">
+              <label class="choice"><input type="radio" name="mode" value="internal"><span><strong>내부 전용</strong><small>PushMan에만 보관하고 GitHub로 내보내지 않습니다.</small></span></label>
+              <label class="choice"><input type="radio" name="mode" value="manual"><span><strong>명시 반출</strong><small>사람이 따로 반출을 실행할 때만 GitHub로 내보냅니다.</small></span></label>
+            </div>
+            <fieldset class="target" id="target" hidden>
+              <legend>반출할 곳</legend>
+              <div class="choices">
+                <label class="choice"><input type="radio" name="target" value="default"><span><strong>기본 원격</strong><small id="default-note"></small></span></label>
+                <label class="choice"><input type="radio" name="target" value="app"><span><strong>GitHub App 저장소</strong><small>App에 접근을 허용한 저장소 중에서 고릅니다.</small></span></label>
+              </div>
+              <div class="picker" id="picker" hidden>
+                <p class="picked" id="picked"></p>
+                <div id="pick-area" hidden>
+                  <div class="pick-tools">
+                    <div><label for="account">GitHub 계정</label><select class="field" id="account"></select></div>
+                    <div><label for="pick-search">저장소 검색</label><input class="field" id="pick-search" type="search" autocomplete="off" spellcheck="false"></div>
+                  </div>
+                  <div class="picks" id="picks" role="radiogroup" aria-label="반출할 GitHub 저장소"></div>
+                </div>
+                <div class="gh-body" id="gh-pick"></div>
+              </div>
+            </fieldset>
+          </fieldset>
+        </div>
+        <div id="notice" aria-live="polite"></div>
+        <div class="savebar">
+          <div class="save-text"><strong id="save-title"></strong><span id="save-note"></span></div>
+          <div class="actions">
+            <button class="btn" type="button" id="reset">되돌리기</button>
+            <button class="btn primary" type="button" id="save" aria-describedby="save-title save-note">정책 저장</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<div class="toast" id="toast" role="status" hidden></div>
+
+<dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+  <h2 id="confirm-title">저장하지 않은 변경이 있습니다</h2>
+  <p id="confirm-text">계속하면 이 저장소에서 바꾼 정책이 사라집니다.</p>
+  <div class="actions">
+    <button class="btn danger" type="button" id="confirm-discard">변경 버리기</button>
+    <button class="btn primary" type="button" id="confirm-stay">계속 편집</button>
+  </div>
+</dialog>
+
+<script>
+(() => {
+  'use strict';
+
+  // GitHub이 돌려준 일회용 값은 다른 일을 하기 전에 주소창과 방문 기록에서 지운다.
+  const callback = (() => {
+    const q = new URLSearchParams(location.search);
+    const keys = ['code', 'state', 'error', 'error_description', 'error_uri', 'installation_id', 'setup_action'];
+    if (!keys.some((k) => q.has(k))) return null;
+    const one = (k) => (q.getAll(k).length === 1 ? q.get(k) : '');
+    const found = { code: one('code'), state: one('state'), refused: q.has('error') };
+    history.replaceState(null, '', location.pathname);
+    return found.code || found.refused ? found : null;
+  })();
+
+  const $ = (id) => document.getElementById(id);
+  const PICK_LIMIT = 200;
+
+  const state = {
+    repos: null, list: 'loading', refreshing: false, stale: '',
+    query: '', filter: 'all',
+    draft: null, notice: null, saving: false,
+    gh: { status: 'loading', data: null, busy: false, error: '' },
+    account: 0, pickQuery: '',
+  };
+  let listSeq = 0;
+  let ghSeq = 0;
+  let toastTimer = 0;
+
+  // ---- DOM ----
+
+  function h(tag, props, ...children) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (k === 'on') for (const [name, fn] of Object.entries(v)) el.addEventListener(name, fn);
+      else if (k === 'checked' || k === 'disabled' || k === 'selected') el[k] = v;
+      else if (v !== undefined && v !== null) el.setAttribute(k, v);
+    }
+    el.append(...children.filter((c) => c !== null && c !== undefined));
+    return el;
+  }
+  const button = (label, fn, cls, disabled) =>
+    h('button', { type: 'button', class: 'btn' + (cls ? ' ' + cls : ''), disabled: Boolean(disabled), on: { click: fn } }, label);
+
+  function toast(text) {
+    clearTimeout(toastTimer);
+    $('toast').textContent = text;
+    $('toast').hidden = false;
+    toastTimer = setTimeout(() => { $('toast').hidden = true; }, 4500);
+  }
+
+  // ---- 서버 ----
+
+  // kind: access, conflict, rejected, server, network, timeout, format
+  class ApiError extends Error {
+    constructor(kind) { super(kind); this.kind = kind; }
+  }
+
+  async function api(path, method = 'GET', body, limit = 20000) {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), limit);
+    try {
+      const headers = { Accept: 'application/json' };
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
+      const res = await fetch(path, {
+        method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+        credentials: 'same-origin', cache: 'no-store', redirect: 'manual', signal: abort.signal,
+      });
+      if (res.type === 'opaqueredirect' || res.status === 401 || res.status === 403) throw new ApiError('access');
+      if (res.status === 409) {
+        const reason = await res.json().catch(() => ({}));
+        throw new ApiError(reason.code === 'unsettled' ? 'unsettled' : 'conflict');
+      }
+      if (res.status === 422) throw new ApiError('github');
+      if (!res.ok) throw new ApiError(res.status >= 500 ? 'server' : 'rejected');
+      const text = await res.text();
+      let data;
+      try { data = JSON.parse(text); } catch { throw new ApiError('format'); }
+      if (data === null || typeof data !== 'object') throw new ApiError('format');
+      return data;
+    } catch (e) {
+      if (e instanceof ApiError) throw e;
+      throw new ApiError(abort.signal.aborted ? 'timeout' : 'network');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const kindOf = (e) => (e instanceof ApiError ? e.kind : 'format');
+  const REASONS = {
+    access: '접근 권한이 없거나 로그인이 끝났습니다.',
+    conflict: '현재 상태와 맞지 않아 요청이 거절됐습니다.',
+    rejected: '서버가 요청을 받아들이지 않았습니다.',
+    server: '서버에서 오류가 났습니다.',
+    network: '서버에 연결하지 못했습니다.',
+    timeout: '서버 응답이 늦어 기다리기를 멈췄습니다.',
+    format: '서버 응답을 해석하지 못했습니다.',
+  };
+
+  const isId = (n) => Number.isSafeInteger(n) && n > 0;
+  const text = (v) => (typeof v === 'string' ? v.trim() : '');
+  // Go의 빈 목록은 null로 올 수 있다.
+  function listOf(v) {
+    if (v === null || v === undefined) return [];
+    if (!Array.isArray(v)) throw new ApiError('format');
+    return v;
+  }
+
+  function readRepos(data) {
+    if (!('repos' in data)) throw new ApiError('format');
+    const seen = new Set();
+    return listOf(data.repos).map((r) => {
+      if (!r || typeof r.name !== 'string' || !r.name || seen.has(r.name) ||
+          (r.mode !== 'internal' && r.mode !== 'manual') || !Number.isSafeInteger(r.version)) throw new ApiError('format');
+      seen.add(r.name);
+      const linked = isId(r.installation_id) && isId(r.repository_id);
+      return {
+        name: r.name, mode: r.mode, version: r.version, remote: text(r.remote), configured: r.configured === true,
+        installation_id: linked ? r.installation_id : 0, repository_id: linked ? r.repository_id : 0,
+        last_push: text(r.last_push), last_export: text(r.last_export),
+      };
+    });
+  }
+
+  function readGithub(data) {
+    if (typeof data.enabled !== 'boolean') throw new ApiError('format');
+    return {
+      enabled: data.enabled, connected: data.connected === true, install: installURL(data.install_url),
+      installations: listOf(data.installations).filter((i) => i && isId(i.id)).map((i) => ({
+        id: i.id, account: text(i.account) || '이름 없는 계정', kind: text(i.kind),
+        repositories: listOf(i.repositories).filter((r) => r && isId(r.id) && text(r.full_name))
+          .map((r) => ({ id: r.id, full_name: text(r.full_name) })),
+      })),
+    };
+  }
+
+  // 이동할 주소는 정해진 GitHub 화면만 허용한다. 맞지 않으면 빈 문자열이다.
+  function githubURL(raw) {
+    if (typeof raw !== 'string' || raw.includes('#')) return null;
+    let url;
+    try { url = new URL(raw); } catch { return null; }
+    return url.origin === 'https://github.com' && !url.username && !url.password && !url.hash ? url : null;
+  }
+  function installURL(raw) {
+    const url = githubURL(raw);
+    return url && !raw.includes('?') && !url.search && /^\/apps\/[a-z0-9-]+\/installations\/new$/.test(url.pathname) ? url.href : '';
+  }
+  function authorizeURL(raw) {
+    const url = githubURL(raw);
+    return url && url.pathname === '/login/oauth/authorize' ? url.href : '';
+  }
+
+  // ---- 정책 초안 ----
+
+  const findRepo = (name) => (state.repos || []).find((r) => r.name === name);
+  const baseTarget = (r) => (r.repository_id ? 'app' : r.configured ? 'default' : 'app');
+
+  // base는 편집을 시작한 때의 서버 설정이다. check는 결과를 다시 확인해야 하는 까닭, conflict는 서버의 다른 최신 설정이다.
+  const newDraft = (r) => ({
+    base: r, mode: r.mode, target: baseTarget(r), inst: r.installation_id, repo: r.repository_id, check: '', conflict: null,
+  });
+  const usesApp = (d) => d.mode === 'manual' && d.target === 'app';
+  const samePolicy = (a, b) => a.mode === b.mode && a.installation_id === b.installation_id && a.repository_id === b.repository_id;
+  const policyOf = (d) => ({
+    mode: d.mode, installation_id: usesApp(d) ? d.inst : 0, repository_id: usesApp(d) ? d.repo : 0,
+  });
+
+  function isDirty(d) {
+    if (!d) return false;
+    if (!samePolicy(policyOf(d), d.base)) return true;
+    return d.mode === 'manual' && d.target !== baseTarget(d.base);
+  }
+
+  function allowedRepo(inst, repo) {
+    const g = state.gh;
+    if (g.status !== 'ready' || !g.data.enabled || !g.data.connected) return null;
+    const found = g.data.installations.find((i) => i.id === inst);
+    return (found && found.repositories.find((r) => r.id === repo)) || null;
+  }
+
+  function pickedName(d) {
+    if (!d.repo) return '';
+    const found = allowedRepo(d.inst, d.repo);
+    if (found) return found.full_name;
+    const known = [d.base, d.conflict].find((r) => r && r.installation_id === d.inst && r.repository_id === d.repo);
+    return (known && known.remote) || 'GitHub 저장소 #' + d.repo;
+  }
+
+  function describeRepo(r) {
+    if (r.mode === 'internal') return '내부 전용';
+    if (r.repository_id) return '명시 반출, ' + (r.remote || 'GitHub 저장소 #' + r.repository_id);
+    return '명시 반출, 기본 원격' + (r.remote ? ' ' + r.remote : '');
+  }
+  function describeDraft(d) {
+    if (d.mode === 'internal') return '내부 전용';
+    return usesApp(d) ? '명시 반출, ' + (pickedName(d) || '저장소 미선택') : '명시 반출, 기본 원격';
+  }
+
+  // 저장할 수 없는 까닭이다. 빈 문자열이면 저장할 수 있다.
+  function blocked(d) {
+    if (state.saving) return '저장하는 중입니다.';
+    if (d.check) return '먼저 서버의 최신 상태를 확인하세요.';
+    if (d.conflict) return '위에서 어느 설정을 쓸지 고르세요.';
+    if (!isDirty(d)) return '변경한 내용이 없습니다.';
+    if (d.mode === 'internal') return '';
+    if (d.target === 'default') return d.base.configured ? '' : '등록된 기본 원격이 없습니다.';
+    const g = state.gh;
+    if (g.status !== 'ready') return 'GitHub 저장소 목록을 확인해야 저장할 수 있습니다.';
+    if (!g.data.enabled) return '이 서버에서는 GitHub App 연동을 사용하지 않습니다.';
+    if (!g.data.connected) return '먼저 GitHub 계정을 연결하세요.';
+    if (!d.repo) return '반출할 GitHub 저장소를 고르세요.';
+    return allowedRepo(d.inst, d.repo) ? '' : '고른 저장소가 App 허용 목록에 없습니다. 다른 저장소를 고르세요.';
+  }
+
+  // ---- 불러오기 ----
+
+  async function loadRepos() {
+    const seq = ++listSeq;
+    state.refreshing = true;
+    if (!state.repos) state.list = 'loading';
+    render();
+    try {
+      const repos = readRepos(await api('/api/pushman/repos'));
+      if (seq !== listSeq) return;
+      state.repos = repos;
+      state.list = 'ready';
+      state.stale = '';
+      reconcile();
+    } catch (e) {
+      if (seq !== listSeq) return;
+      const kind = kindOf(e);
+      if (kind === 'access') {
+        state.list = 'denied';
+        state.repos = null;
+        state.draft = null;
+        state.notice = null;
+        document.body.dataset.view = 'list';
+      } else if (state.repos) {
+        state.stale = REASONS[kind];
+      } else {
+        state.list = 'error';
+        state.stale = REASONS[kind];
+      }
+    }
+    state.refreshing = false;
+    render();
+  }
+
+  // 새로 받은 목록에 편집 중인 초안을 맞춘다. 사용자가 바꾼 것을 말없이 버리거나 덮어쓰지 않는다.
+  function reconcile() {
+    const d = state.draft;
+    if (!d) return;
+    const now = findRepo(d.base.name);
+    if (!now) {
+      state.draft = null;
+      state.notice = null;
+      document.body.dataset.view = 'list';
+      toast(d.base.name + ' 저장소가 목록에서 빠졌습니다.');
+      return;
+    }
+    const check = d.check;
+    d.check = '';
+    if (now.version === d.base.version && samePolicy(now, d.base)) {
+      d.base = now;
+      d.conflict = null;
+      if (check === 'uncertain') {
+        state.notice = { tone: 'warn', title: '변경이 저장되지 않았습니다', text: '서버의 설정은 그대로입니다. 선택한 내용은 남아 있으니 다시 저장할 수 있습니다.' };
+      } else if (check === 'conflict') {
+        state.notice = { tone: 'warn', title: '서버가 저장을 거절했습니다', text: '현재 상태와 맞지 않는다는 응답을 받았지만 저장된 설정은 바뀌지 않았습니다. 잠시 뒤 다시 저장하세요.' };
+      }
+    } else if (check === 'uncertain' && samePolicy(now, policyOf(d))) {
+      state.draft = newDraft(now);
+      state.notice = { tone: 'ok', title: '저장된 것을 확인했습니다', text: '서버의 최신 설정이 선택한 내용과 같습니다.' };
+    } else if (!isDirty(d)) {
+      state.draft = newDraft(now);
+    } else {
+      d.conflict = now;
+      state.notice = null;
+    }
+  }
+
+  async function loadGithub() {
+    if (state.gh.busy) return;
+    const seq = ++ghSeq;
+    state.gh.status = 'loading';
+    state.gh.error = '';
+    render();
+    try {
+      const data = readGithub(await api('/api/pushman/github', 'GET', undefined, 30000));
+      if (seq !== ghSeq) return;
+      state.gh.data = data;
+      state.gh.status = 'ready';
+    } catch (e) {
+      if (seq !== ghSeq) return;
+      state.gh.data = null;
+      state.gh.status = 'error';
+      state.gh.error = REASONS[kindOf(e)];
+    }
+    render();
+  }
+
+  async function finishCallback() {
+    const g = state.gh;
+    const usable = callback.code && callback.state && !callback.refused;
+    let failure = callback.refused ? 'GitHub에서 연결을 허용하지 않았습니다.' : '연결 확인에 필요한 값이 빠졌습니다. 다시 연결하세요.';
+    if (usable) {
+      g.busy = true;
+      g.status = 'linking';
+      render();
+      try {
+        const done = await api('/api/pushman/github/callback', 'POST', { code: callback.code, state: callback.state }, 30000);
+        if (done.connected !== true) throw new ApiError('format');
+        failure = '';
+        toast('GitHub 계정을 연결했습니다.');
+      } catch (e) {
+        failure = 'GitHub 연결을 마치지 못했습니다. ' + REASONS[kindOf(e)];
+      }
+      callback.code = callback.state = '';
+      g.busy = false;
+    }
+    await loadGithub();
+    if (failure && !(g.data && g.data.connected)) {
+      g.error = failure;
+      render();
+    }
+  }
+
+  // ---- 사용자 조작 ----
+
+  function confirmLeave() {
+    if (!isDirty(state.draft)) return Promise.resolve(true);
+    const box = $('confirm');
+    if (box.open) return Promise.resolve(false);
+    box.returnValue = '';
+    return new Promise((resolve) => {
+      box.addEventListener('close', () => resolve(box.returnValue === 'discard'), { once: true });
+      box.showModal();
+      $('confirm-stay').focus();
+    });
+  }
+
+  function openDetail() {
+    document.body.dataset.view = 'detail';
+    if (matchMedia('(max-width: 860px)').matches) {
+      scrollTo(0, 0);
+      $('d-name').focus({ preventScroll: true });
+    }
+  }
+
+  async function selectRepo(name) {
+    if (state.saving) return;
+    if (state.draft && state.draft.base.name === name) { openDetail(); return; }
+    if (!(await confirmLeave()) || state.saving) return;
+    const repo = findRepo(name);
+    if (!repo) return;
+    state.draft = newDraft(repo);
+    state.notice = null;
+    state.account = repo.installation_id;
+    state.pickQuery = '';
+    $('pick-search').value = '';
+    render();
+    openDetail();
+  }
+
+  function edit(change) {
+    if (!state.draft || state.saving) return;
+    Object.assign(state.draft, change);
+    state.notice = null;
+    render();
+  }
+
+  async function save() {
+    const d = state.draft;
+    if (!d || state.saving || blocked(d)) return;
+    const policy = policyOf(d);
+    const remote = usesApp(d) ? pickedName(d) : d.base.repository_id ? '' : d.base.remote;
+    state.saving = true;
+    state.notice = null;
+    // 저장 전에 출발한 목록 응답이 저장 결과를 덮지 않게 한다.
+    listSeq++;
+    state.refreshing = false;
+    render();
+    try {
+      const done = await api('/api/pushman/policy', 'PUT', { name: d.base.name, version: d.base.version, ...policy }, 30000);
+      if (!Number.isSafeInteger(done.version)) throw new ApiError('format');
+      const saved = { ...d.base, ...policy, remote, version: done.version };
+      state.repos = state.repos.map((r) => (r.name === saved.name ? saved : r));
+      state.draft = newDraft(saved);
+      state.notice = {
+        tone: 'ok', title: '정책을 저장했습니다',
+        text: saved.mode === 'manual' ? '아직 GitHub로 내보내지 않았습니다. 반출은 따로 실행해야 합니다.' : '이제 이 저장소는 GitHub로 내보내지 않습니다.',
+      };
+    } catch (e) {
+      const kind = kindOf(e);
+      if (kind === 'conflict') {
+        d.check = 'conflict';
+      } else if (kind === 'github' || kind === 'unsettled') {
+        state.saving = false;
+        state.notice = {
+          tone: 'bad', title: '저장하지 못했습니다',
+          text: kind === 'github'
+            ? 'GitHub 연결을 확인할 수 없습니다. 승인 시작 후 10분이 지났다면 다시 연결하고 저장소를 선택하세요.'
+            : '이전 반출의 결과를 확인해야 원격을 바꿀 수 있습니다. 기존 원격의 접속 권한을 확인하세요. 내부 전용으로 바꾸는 것은 가능합니다.',
+        };
+        render();
+        if (kind === 'github') await loadGithub();
+        return;
+      } else if (kind === 'access' || kind === 'rejected') {
+        state.saving = false;
+        state.notice = {
+          tone: 'bad', title: '저장하지 못했습니다',
+          text: REASONS[kind] + (kind === 'access' ? ' 권한을 확인하거나 다시 로그인하세요.' : ' 선택한 내용을 확인하거나 최신 상태를 불러오세요.'),
+        };
+        render();
+        return;
+      } else {
+        d.check = 'uncertain'; // 요청이 서버에 닿았을 수 있으므로 실패로 단정하지 않는다.
+      }
+    }
+    state.saving = false;
+    await loadRepos();
+  }
+
+  async function connect() {
+    const g = state.gh;
+    if (g.busy || state.saving || !(await confirmLeave()) || g.busy || state.saving) return;
+    if (state.draft && isDirty(state.draft)) state.draft = newDraft(state.draft.conflict || state.draft.base);
+    g.busy = true;
+    g.error = '';
+    render();
+    try {
+      const url = authorizeURL((await api('/api/pushman/github/start', 'POST', {}, 30000)).authorize_url);
+      if (!url) {
+        g.error = '서버가 준 인증 주소가 올바른 GitHub 주소가 아니어서 이동하지 않았습니다.';
+      } else {
+        location.assign(url);
+        // 이동이 취소되면 다시 누를 수 있게 한다.
+        setTimeout(() => { g.busy = false; render(); }, 10000);
+        return;
+      }
+    } catch (e) {
+      g.error = 'GitHub 연결을 시작하지 못했습니다. ' + REASONS[kindOf(e)];
+    }
+    g.busy = false;
+    render();
+  }
+
+  // ---- 표시 ----
+
+  const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
+  const agoFormat = new Intl.RelativeTimeFormat('ko-KR', { numeric: 'auto' });
+
+  // 기록이 없으면 null, 읽지 못하는 값이면 NaN이다.
+  function timeOf(raw) {
+    if (!raw || raw.startsWith('0001-01-01')) return null;
+    raw = raw.split(' ')[0];
+    return Date.parse(raw.replace(/^(\d{4}-\d\d-\d\d) /, '$1T').replace(/([+-]\d\d)$/, (zone, _, at) => (at > 10 ? zone + ':00' : zone)));
+  }
+  function eventOf(raw) {
+    return raw.split(' ')[1] || '';
+  }
+  const events = {
+    received: '수신', rejected: '수신 거절', ready: '반출 준비 완료', 'not-ready': '반출 준비 미완료',
+    'export-started': '결과 대기', exported: '반출 완료', 'export-refused': '반출 거절', 'export-failed': '반출 실패',
+  };
+  function fullTime(raw) {
+    const t = timeOf(raw);
+    return t === null ? '기록 없음' : Number.isNaN(t) ? raw : [dateFormat.format(t), events[eventOf(raw)]].filter(Boolean).join(' · ');
+  }
+  function ago(raw) {
+    if (eventOf(raw) === 'rejected') return '최근 푸시 거절';
+    const t = timeOf(raw);
+    if (t === null) return '푸시 없음';
+    if (Number.isNaN(t)) return raw;
+    const min = Math.round((t - Date.now()) / 60000);
+    if (Math.abs(min) < 1) return '방금 푸시';
+    if (Math.abs(min) < 60) return agoFormat.format(min, 'minute') + ' 푸시';
+    if (Math.abs(min) < 1440) return agoFormat.format(Math.round(min / 60), 'hour') + ' 푸시';
+    if (Math.abs(min) < 43200) return agoFormat.format(Math.round(min / 1440), 'day') + ' 푸시';
+    return new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium' }).format(t) + ' 푸시';
+  }
+
+  function syncOf(r) {
+    const push = timeOf(r.last_push);
+    const sent = timeOf(r.last_export);
+    if (r.mode === 'internal') {
+      return { cls: '', label: '내부 보관', note: sent === null ? 'GitHub로 내보내지 않습니다.' : '더 내보내지 않습니다. 전에 내보낸 내용은 GitHub에 남아 있을 수 있습니다.' };
+    }
+    if (push === null && sent === null) return { cls: 'none', label: '푸시 없음', note: '아직 받은 푸시가 없습니다.' };
+    if (sent === null) return { cls: 'none', label: '반출 기록 없음', note: '아직 GitHub로 내보낸 기록이 없습니다.' };
+    if (Number.isNaN(push) || Number.isNaN(sent)) return { cls: '', label: '상태 확인 불가', note: '기록된 시각을 비교하지 못했습니다.' };
+    const kind = eventOf(r.last_export);
+    if (kind !== 'exported') return { cls: 'new', label: events[kind] || '상태 확인 필요', note: '최근 반출의 성공이 확인되지 않았습니다.' };
+    if (push !== null && push > sent && eventOf(r.last_push) !== 'rejected') return { cls: 'new', label: '새 푸시 있음', note: '마지막 반출 뒤에 받은 푸시가 있습니다.' };
+    return { cls: 'done', label: '최근 반출 성공', note: '마지막 반출 기록입니다. 현재 원격과 동일한지는 검사하지 않습니다.' };
+  }
+
+  function setBadge(el, mode) {
+    el.className = 'badge' + (mode === 'manual' ? ' manual' : '');
+    el.textContent = mode === 'manual' ? '명시 반출' : '내부 전용';
+  }
+
+  function renderGate() {
+    const denied = state.list === 'denied';
+    const failed = state.list === 'error';
+    const empty = state.list === 'ready' && state.repos.length === 0;
+    $('gate').hidden = !(denied || failed || empty);
+    $('workspace').hidden = denied || failed || empty;
+    $('gate').replaceChildren();
+    if ($('gate').hidden) return;
+    const [title, body] = denied
+      ? ['저장소를 볼 권한이 없습니다', '로그인이 끝났거나 이 계정에 접근이 허용되지 않았습니다. 다시 로그인하거나 운영자에게 권한을 요청하세요.']
+      : failed
+        ? ['저장소 목록을 불러오지 못했습니다', state.stale + ' 잠시 뒤 다시 시도하세요.']
+        : ['등록된 저장소가 없습니다', '운영자가 PushMan에 저장소를 등록하면 여기에 표시됩니다.'];
+    $('gate').append(h('h2', null, title), h('p', null, body),
+      button(state.refreshing ? '확인하는 중' : '다시 확인', loadRepos, 'primary', state.refreshing));
+  }
+
+  function renderBanner() {
+    $('banner').replaceChildren();
+    if (!state.repos || !state.stale) return;
+    $('banner').append(h('div', { class: 'notice warn' },
+      h('strong', null, '최신 목록을 불러오지 못했습니다'),
+      h('p', null, state.stale + ' 아래는 마지막으로 확인한 내용입니다.')));
+  }
+
+  function renderList() {
+    const box = $('repos');
+    for (const b of $('filters').children) b.setAttribute('aria-pressed', String(b.dataset.filter === state.filter));
+    if (!state.repos) {
+      $('count').textContent = '불러오는 중';
+      box.replaceChildren(...[1, 2, 3, 4].map(() => h('div', { class: 'bone', 'aria-hidden': 'true' })));
+      return;
+    }
+    const q = state.query.trim().toLowerCase();
+    const shown = state.repos.filter((r) => (state.filter === 'all' || r.mode === state.filter) &&
+      (!q || r.name.toLowerCase().includes(q) || r.remote.toLowerCase().includes(q)));
+    $('count').textContent = shown.length === state.repos.length ? shown.length + '개' : state.repos.length + '개 중 ' + shown.length + '개';
+    if (!shown.length) {
+      box.replaceChildren(h('div', { class: 'list-empty' },
+        h('strong', null, '조건에 맞는 저장소가 없습니다'), '검색어나 정책 조건을 바꿔 보세요.', h('br'),
+        button('조건 지우기', () => {
+          state.query = '';
+          state.filter = 'all';
+          $('search').value = '';
+          renderList();
+          $('search').focus();
+        })));
+      return;
+    }
+    const focused = box.contains(document.activeElement) ? document.activeElement.dataset.name : undefined;
+    const top = box.scrollTop;
+    const current = state.draft && state.draft.base.name;
+    box.replaceChildren(h('ul', null, ...shown.map((r) => {
+      const badge = h('span');
+      setBadge(badge, r.mode);
+      const sync = syncOf(r);
+      return h('li', null, h('button', {
+        type: 'button', class: 'repo', 'data-name': r.name, 'aria-current': r.name === current ? 'true' : undefined,
+        on: { click: () => selectRepo(r.name) },
+      },
+      h('span', { class: 'repo-top' }, h('span', { class: 'repo-name' }, r.name), badge),
+      h('span', { class: 'repo-sub' }, h('span', { class: 'sync ' + sync.cls }, sync.label), h('span', null, ago(r.last_push)))));
+    })));
+    box.scrollTop = top;
+    if (focused !== undefined) {
+      const again = [...box.querySelectorAll('button')].find((b) => b.dataset.name === focused);
+      if (again) again.focus({ preventScroll: true });
+    }
+  }
+
+  function githubNodes() {
+    const g = state.gh;
+    const out = [];
+    const actions = h('div', { class: 'actions' });
+    const say = (s) => out.push(h('p', null, s));
+    const reload = () => actions.append(button('GitHub 목록 새로 고침', loadGithub, '', g.busy));
+    if (g.status === 'loading') say('GitHub 연동 상태를 확인하는 중입니다.');
+    else if (g.status === 'linking') say('GitHub 계정 연결을 확인하는 중입니다.');
+    else if (g.status === 'error') {
+      say('GitHub 연동 상태를 불러오지 못했습니다. 내부 저장소 관리는 그대로 할 수 있습니다.');
+      reload();
+    } else if (!g.data.enabled) say('이 서버에서는 GitHub App 연동을 사용하지 않습니다. 필요하면 운영자에게 요청하세요.');
+    else if (!g.data.connected) {
+      say('계정을 연결하면 App에 허용한 저장소를 반출할 곳으로 고를 수 있습니다.');
+      actions.append(button(g.busy ? 'GitHub로 이동하는 중' : 'GitHub 계정 연결', connect, 'primary', g.busy || state.saving));
+    } else {
+      const total = g.data.installations.reduce((n, i) => n + i.repositories.length, 0);
+      say(g.data.installations.length
+        ? '연결됨. 계정 ' + g.data.installations.length + '개에서 저장소 ' + total + '개를 고를 수 있습니다.'
+        : '계정은 연결됐지만 GitHub App이 설치된 곳이 없습니다. App을 설치한 뒤 목록을 새로 고치세요.');
+      if (g.data.install) {
+        actions.append(h('a', { class: 'btn', href: g.data.install, target: '_blank', rel: 'noopener noreferrer' },
+          g.data.installations.length ? '허용 저장소 추가(새 탭)' : 'GitHub App 설치(새 탭)'));
+      } else say('서버가 준 App 설치 주소가 올바르지 않아 설치 화면을 열 수 없습니다.');
+      reload();
+    }
+    if (g.error && g.status !== 'loading' && g.status !== 'linking') out.push(h('p', { class: 'error' }, g.error));
+    if (actions.childNodes.length) out.push(actions);
+    return out;
+  }
+
+  // 표시할 것이 그대로면 다시 만들지 않아 초점을 잃지 않는다.
+  let ghShown = '';
+  function renderGithub() {
+    const g = state.gh;
+    const key = JSON.stringify([g.status, g.busy, g.error, g.data, state.saving]);
+    if (key === ghShown) return;
+    ghShown = key;
+    $('gh-card').replaceChildren(...githubNodes());
+    $('gh-pick').replaceChildren(...githubNodes());
+  }
+
+  let picksShown = '';
+  function renderPicker(d) {
+    $('picker').hidden = !usesApp(d);
+    if (!usesApp(d)) return;
+    const name = pickedName(d);
+    $('picked').replaceChildren('선택한 저장소: ', h('strong', null, name || '없음'));
+    const g = state.gh;
+    const ready = g.status === 'ready' && g.data.enabled && g.data.connected && g.data.installations.length > 0;
+    $('pick-area').hidden = !ready;
+    if (!ready) { picksShown = ''; return; }
+    const list = g.data.installations;
+    const account = list.find((i) => i.id === state.account) || list[0];
+    const key = JSON.stringify([list, account.id, state.pickQuery, d.base.name]);
+    if (key !== picksShown) {
+      picksShown = key;
+      $('account').replaceChildren(...list.map((i) => h('option', { value: String(i.id), selected: i.id === account.id },
+        i.account + (i.kind === 'Organization' ? ' (조직)' : i.kind === 'User' ? ' (개인)' : ''))));
+      const q = state.pickQuery.trim().toLowerCase();
+      const found = account.repositories.filter((r) => !q || r.full_name.toLowerCase().includes(q));
+      const nodes = [];
+      if (found.length) {
+        nodes.push(h('ul', null, ...found.slice(0, PICK_LIMIT).map((r) => h('li', null, h('label', { class: 'pick' },
+          h('input', { type: 'radio', name: 'ghrepo', value: String(r.id), 'data-inst': String(account.id), on: { change: () => edit({ inst: account.id, repo: r.id }) } }),
+          h('span', null, r.full_name))))));
+        if (found.length > PICK_LIMIT) nodes.push(h('p', { class: 'picks-note' }, found.length + '개 중 ' + PICK_LIMIT + '개만 표시했습니다. 검색어로 좁혀 보세요.'));
+      } else {
+        nodes.push(h('p', { class: 'picks-note' }, q ? '검색어와 일치하는 저장소가 없습니다.' : '이 계정에서 App에 허용한 저장소가 없습니다.'));
+      }
+      $('picks').replaceChildren(...nodes);
+    }
+    for (const input of $('picks').querySelectorAll('input')) {
+      input.checked = Number(input.value) === d.repo && Number(input.dataset.inst) === d.inst;
+    }
+  }
+
+  function renderNotice(d) {
+    let n = state.notice;
+    if (d.conflict) {
+      n = {
+        tone: 'warn', title: '다른 곳에서 정책을 먼저 바꿨습니다',
+        text: '서버 설정: ' + describeRepo(d.conflict) + '. 내 선택: ' + describeDraft(d) + '. 내 선택을 유지해도 저장 버튼을 눌러야 반영됩니다.',
+        actions: [
+          ['서버 설정 불러오기', () => { state.draft = newDraft(d.conflict); state.notice = null; render(); }],
+          ['내 선택 유지', () => {
+            d.base = d.conflict;
+            d.conflict = null;
+            if (!isDirty(d)) state.draft = newDraft(d.base);
+            render();
+          }],
+        ],
+      };
+    } else if (d.check && !state.saving) {
+      n = {
+        tone: 'warn', title: d.check === 'conflict' ? '저장하지 않았습니다. 서버의 설정이 달라졌습니다' : '저장 결과를 확인하지 못했습니다',
+        text: state.refreshing ? '서버의 최신 상태를 확인하는 중입니다.' : '서버의 최신 상태를 불러오면 이어서 진행할 수 있습니다.',
+        actions: [['최신 상태 확인', loadRepos, state.refreshing]],
+      };
+    }
+    $('notice').replaceChildren();
+    if (!n) return;
+    $('notice').append(h('div', { class: 'notice ' + n.tone, role: n.tone === 'bad' ? 'alert' : undefined },
+      h('strong', null, n.title), h('p', null, n.text),
+      n.actions ? h('div', { class: 'actions' }, ...n.actions.map(([label, fn, off]) => button(label, fn, '', off))) : null));
+  }
+
+  function renderDetail() {
+    const d = state.draft;
+    $('detail').hidden = !d;
+    $('detail-empty').hidden = Boolean(d);
+    if (!d) return;
+    const r = findRepo(d.base.name) || d.base;
+    const sync = syncOf(r);
+    $('d-name').textContent = r.name;
+    setBadge($('d-mode'), r.mode);
+    $('d-sync').className = 'sync ' + sync.cls;
+    $('d-sync').textContent = sync.label;
+    $('d-sync-note').textContent = sync.note;
+    $('d-remote').textContent = r.remote || (r.repository_id ? 'GitHub 저장소 #' + r.repository_id : r.configured ? '초기 등록 원격' : '없음');
+    $('d-remote-note').textContent = r.repository_id ? 'GitHub App으로 연결' : r.configured ? '초기에 등록한 기본 원격' : '';
+    $('d-push').textContent = fullTime(r.last_push);
+    $('d-export').textContent = fullTime(r.last_export);
+
+    $('policy').disabled = state.saving;
+    for (const input of document.querySelectorAll('input[name="mode"]')) input.checked = input.value === d.mode;
+    $('target').hidden = d.mode !== 'manual';
+    for (const input of document.querySelectorAll('input[name="target"]')) {
+      input.checked = input.value === d.target;
+      if (input.value === 'default') input.disabled = !d.base.configured;
+    }
+    $('default-note').textContent = !d.base.configured ? '초기에 등록한 원격이 없어 고를 수 없습니다.'
+      : !d.base.repository_id && d.base.remote ? d.base.remote : '초기에 등록한 원격으로 내보냅니다.';
+    renderPicker(d);
+    renderNotice(d);
+
+    const why = blocked(d);
+    const dirty = isDirty(d);
+    $('save-title').textContent = dirty ? describeRepo(d.base) + ' → ' + describeDraft(d) : '저장된 정책: ' + describeRepo(d.base);
+    $('save-note').textContent = why || '저장해도 바로 반출하지 않습니다.';
+    $('save').disabled = Boolean(why);
+    $('save').textContent = state.saving ? '저장하는 중' : '정책 저장';
+    $('reset').disabled = !dirty || state.saving || Boolean(d.check) || Boolean(d.conflict);
+  }
+
+  function render() {
+    $('refresh').disabled = state.refreshing || state.saving;
+    $('refresh').textContent = state.refreshing ? '불러오는 중' : '새로 고침';
+    renderGate();
+    renderBanner();
+    renderList();
+    renderGithub();
+    renderDetail();
+  }
+
+  // ---- 연결 ----
+
+  $('refresh').addEventListener('click', () => {
+    if (state.refreshing || state.saving) return;
+    loadRepos();
+    loadGithub();
+  });
+  $('search').addEventListener('input', (e) => { state.query = e.target.value; renderList(); });
+  $('filters').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-filter]');
+    if (b) { state.filter = b.dataset.filter; renderList(); }
+  });
+  $('back').addEventListener('click', () => {
+    document.body.dataset.view = 'list';
+    const current = $('repos').querySelector('[aria-current="true"]');
+    if (current) current.focus();
+  });
+  for (const input of document.querySelectorAll('input[name="mode"]')) {
+    input.addEventListener('change', () => edit({ mode: input.value }));
+  }
+  for (const input of document.querySelectorAll('input[name="target"]')) {
+    input.addEventListener('change', () => edit({ target: input.value }));
+  }
+  $('account').addEventListener('change', (e) => { state.account = Number(e.target.value); if (state.draft) renderPicker(state.draft); });
+  $('pick-search').addEventListener('input', (e) => { state.pickQuery = e.target.value; if (state.draft) renderPicker(state.draft); });
+  $('save').addEventListener('click', save);
+  $('reset').addEventListener('click', () => {
+    if (!state.draft || state.saving) return;
+    state.draft = newDraft(state.draft.base);
+    state.notice = null;
+    render();
+  });
+  $('confirm-discard').addEventListener('click', () => $('confirm').close('discard'));
+  $('confirm-stay').addEventListener('click', () => $('confirm').close('stay'));
+  addEventListener('beforeunload', (e) => {
+    if (state.saving || isDirty(state.draft)) { e.preventDefault(); e.returnValue = ''; }
+  });
+  // GitHub에서 뒤로 돌아오면 멈춰 있던 화면 대신 새로 불러온다.
+  addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
+
+  // GitHub 쪽 결과와 관계없이 내부 목록을 따로 불러온다.
+  loadRepos();
+  if (callback) finishCallback(); else loadGithub();
+})();
+</script>
+</body>
+</html>

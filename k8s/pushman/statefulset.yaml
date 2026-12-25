@@ -1,9 +1,9 @@
 # Secret과 ConfigMap은 이 매니페스트에 없다. README의 절차로 한 번만 만든다.
-#   ConfigMap pushman-access : authorized_keys(푸시할 수 있는 공개 키), repos(저장소 목록)
+#   ConfigMap pushman-access : authorized_keys(푸시할 수 있는 공개 키), repos(저장소 목록), admin-emails(선택)
 #   Secret pushman-db        : pgpass(PushMan 계정의 PostgreSQL 비밀번호 파일), password
 #   Secret pushman-ssh       : host_key(SSH 호스트 개인 키)
 #   Secret pushman-tongmun   : 선택. MsgMan 연결. url(MsgMan의 wss 주소), ca.crt(MsgMan 서버의 CA), tls.crt, tls.key. 없으면 발행하지 않는다
-#   Secret pushman-github    : 선택. token(GitHub 개인 토큰). 없으면 GitHub로 내보내지 못한다
+#   Secret pushman-github    : 선택. 기존 원격은 token, App은 app-slug·client-id·callback-url·client-secret·private-key
 # 원본 저장소는 저장소 요청(PVC) data-pushman-0에 둔다. 한 번에 한 파드만 쓴다.
 apiVersion: apps/v1
 kind: StatefulSet
@@ -39,6 +39,22 @@ spec:
           imagePullPolicy: IfNotPresent
           args: ["serve"]
           env:
+            - name: PUSHMAN_ADMIN_EMAILS
+              valueFrom:
+                configMapKeyRef: {name: pushman-access, key: admin-emails, optional: true}
+            - name: PUSHMAN_GITHUB_APP_SLUG
+              valueFrom:
+                secretKeyRef: {name: pushman-github, key: app-slug, optional: true}
+            - name: PUSHMAN_GITHUB_CLIENT_ID
+              valueFrom:
+                secretKeyRef: {name: pushman-github, key: client-id, optional: true}
+            - name: PUSHMAN_GITHUB_CALLBACK_URL
+              valueFrom:
+                secretKeyRef: {name: pushman-github, key: callback-url, optional: true}
+            - name: PUSHMAN_GITHUB_CLIENT_SECRET_FILE
+              value: /run/pushman/github/client-secret
+            - name: PUSHMAN_GITHUB_PRIVATE_KEY_FILE
+              value: /run/pushman/github/private-key
             - name: PUSHMAN_LISTEN
               value: 0.0.0.0:2222
             - name: PUSHMAN_DATA
@@ -77,6 +93,8 @@ spec:
             - name: TONGMUN_CLIENT_KEY_FILE
               value: /run/pushman/tongmun/tls.key
           ports:
+            - name: web
+              containerPort: 8080
             - name: ssh
               containerPort: 2222
           # 상태 확인용 접점이 없고 접속에 등록된 키가 필요하다. 그래서 포트가 열렸는지만 본다.

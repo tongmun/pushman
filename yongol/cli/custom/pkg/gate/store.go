@@ -10,7 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// event는 기록 한 건이다. Kind는 received, rejected, ready, not-ready, export-started, exported, export-refused, export-failed 중 하나다.
+// event는 기록 한 건이다. Kind는 received, rejected, ready, not-ready, export-started, exported, export-refused, export-failed, policy-changed 중 하나다.
+// policy-changed의 Pusher는 정책을 바꾼 사람이다.
 // Detail에는 값이 아닌 것만 담는다(파일, 줄, 기준, 문제 목록).
 type event struct {
 	Kind   string         `json:"kind"`
@@ -41,7 +42,17 @@ CREATE TABLE IF NOT EXISTS pushman.events(
  pusher text NOT NULL,
  detail jsonb NOT NULL,
  sent_at timestamptz);
-CREATE INDEX IF NOT EXISTS events_unsent ON pushman.events(id) WHERE sent_at IS NULL;`
+CREATE INDEX IF NOT EXISTS events_unsent ON pushman.events(id) WHERE sent_at IS NULL;
+CREATE TABLE IF NOT EXISTS pushman.policies(
+ repo text PRIMARY KEY,
+ mode text NOT NULL CHECK (mode IN ('internal','manual')),
+ version bigint NOT NULL CHECK (version > 0),
+ remote text NOT NULL,
+ installation_id bigint NOT NULL,
+ repository_id bigint NOT NULL,
+ updated_by text NOT NULL,
+ updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ CHECK (installation_id=0 AND repository_id=0 AND remote='' OR installation_id>0 AND repository_id>0 AND remote<>''));`
 
 type postgres struct{ conn *pgx.Conn }
 

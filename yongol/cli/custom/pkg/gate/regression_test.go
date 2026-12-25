@@ -75,6 +75,10 @@ type built struct {
 
 // launch는 실행 파일을 빌드하고 임시 PostgreSQL과 함께 띄운다.
 func launch(t *testing.T) *built {
+	return launchWith(t)
+}
+
+func launchWith(t *testing.T, extra ...string) *built {
 	t.Helper()
 	for _, name := range []string{"git", "ssh", "go"} {
 		tool(t, name)
@@ -145,6 +149,7 @@ func launch(t *testing.T) *built {
 	b.exe, b.env = exe, append(base, "PUSHMAN_LISTEN="+address, "PUSHMAN_DATA="+filepath.Join(root, "data"), "PUSHMAN_REPOS="+b.repos,
 		"PUSHMAN_AUTHORIZED_KEYS="+filepath.Join(root, "authorized_keys"), "PUSHMAN_HOST_KEY="+filepath.Join(root, "host"),
 		"PGHOST="+sockets, "PGPORT=5432", "PGUSER=pushman", "PGDATABASE=postgres")
+	b.env = append(b.env, extra...)
 	b.up()
 	t.Cleanup(func() { b.serve.Process.Kill(); b.serve.Wait() })
 	return b

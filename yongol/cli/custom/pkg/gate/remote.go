@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -224,8 +225,16 @@ func (t *settler) all(ctx context.Context) (busy bool, err error) {
 		return false, err
 	}
 	for _, r := range repos {
+		if !slices.ContainsFunc(open, func(s started) bool { return s.e.Repo == r.Name }) {
+			continue
+		}
+		p, failed := loadPolicy(ctx, st, r.Name)
+		if failed != nil {
+			err = failed
+			continue
+		}
 		for _, s := range open {
-			if !s.of(r) {
+			if !s.of(p.apply(r)) {
 				continue
 			}
 			state, failed := t.one(ctx, st, r, s)
@@ -244,27 +253,34 @@ func (t *settler) all(ctx context.Context) (busy bool, err error) {
 	return busy, err
 }
 
+// one은 내보내기 하나를 확인한다. r은 저장소 목록의 것이다. 내부 전용으로 바뀐 뒤에도 앞선 내보내기의 결과는 확인한다.
 func (t *settler) one(ctx context.Context, st store, r repository, s started) (standing, error) {
-	env, err := exportEnv(r.Export)
-	if err != nil {
-		return unknown, nil // 자격이 없어 확인할 수 없다. 모르는 채로 둔다.
-	}
 	lock, err := holdExport(ctx, r.Dir, 0)
 	if err != nil {
 		return unknown, err
 	}
 	defer lock.Close()
-	// 잠그기 전에 다른 쪽이 끝을 적었을 수 있다.
+	// 잠그기 전에 정책이 바뀌었거나 다른 쪽이 끝을 적었을 수 있다.
+	p, err := loadPolicy(ctx, st, r.Name)
+	if err != nil {
+		return unknown, err
+	}
+	r = p.apply(r)
 	open, err := st.unfinished(ctx)
 	if err != nil {
 		return unknown, err
 	}
 	for _, now := range open {
-		if now.id != s.id {
+		if now.id != s.id || !now.of(r) {
 			continue
 		}
 		limited, cancel := context.WithTimeout(ctx, settleLimit)
 		defer cancel()
+		env, done, err := p.env(limited, r.Export, false)
+		if err != nil {
+			return unknown, nil // 자격이 없어 확인할 수 없다. 모르는 채로 둔다.
+		}
+		defer done()
 		overdue := t.overdue(now, time.Now())
 		state, err := settle(limited, st, r, env, now, overdue)
 		if err == nil && (state == arrived || state == diverged || state == behind && overdue) {
@@ -276,17 +292,15 @@ func (t *settler) one(ctx context.Context, st store, r repository, s started) (s
 }
 
 // finishExports는 내려갈 때 도는 내보내기가 끝나기를 limit까지 기다린다.
-// 새 내보내기가 시작되지 않게 잠근 채로 돌려준다. 잠금은 프로세스가 끝날 때 풀린다.
+// 새 내보내기가 시작되지 않게 잠근 채로 돌려준다. 잠금은 SSH 종료 대기를 마칠 때 풀린다.
 func finishExports(limit time.Duration, logger *log.Logger) (held []*os.File) {
 	repos, err := readRepos()
 	if err != nil {
 		return nil
 	}
 	end := time.Now().Add(limit)
+	// 목록에 원격이 없어도 정책이 원격을 정했을 수 있다. 내려갈 때 DB를 기다리지 않도록 모두 잠근다.
 	for _, r := range repos {
-		if r.Export == "" {
-			continue
-		}
 		if _, err := os.Stat(r.Dir); err != nil {
 			continue
 		}
