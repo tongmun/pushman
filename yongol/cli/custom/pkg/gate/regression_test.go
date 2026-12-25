@@ -543,3 +543,25 @@ func TestBrokenList(t *testing.T) {
 		t.Fatal("거절된 줄의 값이 보인다")
 	}
 }
+
+// SSH가 먼저 열렸지만 기록 표가 아직 없는 상황을 재현한다.
+func TestEventReady(t *testing.T) {
+	b := launch(t)
+	ctx := context.Background()
+	dir := b.work("startup")
+	b.commit(dir, map[string]string{"notes.md": "fixture\n"}, "first")
+	if _, err := b.db.Exec(ctx, "ALTER TABLE pushman.events RENAME TO events_pending"); err != nil {
+		t.Fatal(err)
+	}
+	if out, ok := b.try(dir, "known", "git", "push", b.url("team/app"), "main"); ok || !strings.Contains(out, "기록을 남길 수 없습니다") {
+		t.Fatalf("기록할 수 없는 푸시를 거절해야 함: %s", out)
+	}
+	if _, err := b.db.Exec(ctx, "ALTER TABLE pushman.events_pending RENAME TO events"); err != nil {
+		t.Fatal(err)
+	}
+	b.run(dir, "git", "push", b.url("team/app"), "main")
+	var count int
+	if err := b.db.QueryRow(ctx, "SELECT count(*) FROM pushman.events WHERE kind='received'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("기록 복구 후 수납 건수 %d, 오류 %v", count, err)
+	}
+}

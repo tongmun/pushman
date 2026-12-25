@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	tm "github.com/tangine/tangine/go/pkg/tangine"
 	"pushman/internal/tangdown/cli/services/policy"
@@ -82,6 +83,19 @@ func gone(rev string) bool { return strings.Trim(rev, "0") == "" }
 func (g gatekeeper) before(ctx context.Context, updates []update) error {
 	facts := tm.NewContext()
 	st, err := openStore(ctx)
+	// 서버의 첫 연결이 실패하면 DB가 돌아와도 relay의 다음 시도까지 기록 표가 없을 수 있다.
+	// 읽기와 반출은 건드리지 않고 수신 직전에만 사건 기록 가능 여부를 확인한다.
+	if pg, ok := st.(*postgres); ok && err == nil {
+		check, cancel := context.WithTimeout(ctx, 10*time.Second)
+		var ready bool
+		err = pg.conn.QueryRow(check, `SELECT COALESCE(has_table_privilege(to_regclass('pushman.events'), 'INSERT'), false)`).Scan(&ready)
+		cancel()
+		if err != nil || !ready {
+			pg.close()
+			st = nil
+			err = errors.New("기록 표 준비 필요")
+		}
+	}
 	facts.Set("record", map[string]any{"open": err == nil})
 	var hits []hit
 	if err == nil {

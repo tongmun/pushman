@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -35,7 +39,7 @@ func TestOutcome(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			var broken atomic.Bool
 			cmd := exec.Command("/bin/sh", "-c", c.script)
-			cmd.Stdout = watched{c.out, &broken}
+			cmd.Stdout = watched{c.out, &broken, false}
 			err := runGroup(context.Background(), cmd, false)
 			if got := outcome(cmd, err, broken.Load()); got != c.want {
 				t.Fatalf("%q, 바란 것 %q", got, c.want)
@@ -96,5 +100,66 @@ func TestRunOutputLog(t *testing.T) {
 				t.Errorf("로그에 적지 않을 것이 있다: %q", got)
 			}
 		})
+	}
+}
+
+// cutWriter는 path의 파일이 생긴 뒤부터 쓰기마다 실패한다.
+type cutWriter struct{ path string }
+
+func (c cutWriter) Write(p []byte) (int, error) {
+	if _, err := os.Stat(c.path); err == nil {
+		return 0, errors.New("원문 오류")
+	}
+	return len(p), nil
+}
+
+// 푸시한 쪽이 출력을 끊어도 받은 가지의 기록은 post-receive가 끝까지 남긴다. 결과는 여전히 실패다.
+func TestReceiveOutputCut(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		out  func(ref string) io.Writer
+	}{
+		{"처음부터 끊김", func(string) io.Writer { return closedWriter{} }},
+		{"가지를 저장한 뒤 끊김", func(ref string) io.Writer { return cutWriter{ref} }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := start(t)
+			dir := w.work("app")
+			w.commit(dir, map[string]string{"a.txt": "x\n"}, "처음")
+			tip := strings.TrimSpace(w.run(dir, "git", "rev-parse", "HEAD"))
+			pack := w.run(dir, "git", "pack-objects", "--revs", "--all", "--stdout", "-q")
+			line := strings.Repeat("0", len(tip)) + " " + tip + " refs/heads/main\x00report-status side-band-64k"
+			request := fmt.Sprintf("%04x%s0000%s", len(line)+4, line, pack)
+
+			var text bytes.Buffer
+			s := &server{slots: make(chan struct{}, 1), log: log.New(&text, "", 0)}
+			ref := filepath.Join(w.bare("team/app"), "refs", "heads", "main")
+			channel := fakeChannel{in: strings.NewReader(request), out: c.out(ref)}
+			if code := s.run(context.Background(), "비밀 푸셔", "git-receive-pack '/team/app.git'", channel); code == 0 {
+				t.Error("출력이 끊긴 푸시가 성공으로 끝났다")
+			}
+			if got, want := text.String(), "receive-pack team/app 끝남: 프로세스 종료 코드 0, 채널 출력 오류\n"; got != want {
+				t.Errorf("로그 %q, 바란 것 %q", got, want)
+			}
+			if got := strings.TrimSpace(w.run(w.bare("team/app"), "git", "rev-parse", "refs/heads/main")); got != tip {
+				t.Errorf("저장한 가지 %q, 바란 것 %q", got, tip)
+			}
+			if got := w.kinds(); got != "received,not-ready" {
+				t.Errorf("기록 = %q", got)
+			}
+		})
+	}
+}
+
+// 끊어진 출력을 버리는 동안에도 ctx가 끝나면 프로세스를 끊는다.
+func TestAbsorbBounded(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	var broken atomic.Bool
+	cmd := exec.Command("/bin/sh", "-c", "while :; do echo x; done")
+	cmd.Stdout = watched{closedWriter{}, &broken, true}
+	err := runGroup(ctx, cmd, false)
+	if got, want := outcome(cmd, err, broken.Load()), "프로세스 신호 15로 끊김, 채널 출력 오류"; got != want {
+		t.Fatalf("%q, 바란 것 %q", got, want)
 	}
 }

@@ -223,15 +223,23 @@ func parseCommand(command string) (verb, name string, ok bool) {
 }
 
 // watched는 w에 그대로 쓰면서 쓰기가 실패했는지만 남긴다. 프로세스도 실패하면 Wait가 쓰기 오류를 돌려주지 않아 따로 본다.
+// absorb이면 실패한 뒤의 출력을 버리면서 다 받은 것으로 답한다. 파이프가 닫히지 않아 프로세스가 신호 13으로 끊기지 않는다.
 type watched struct {
 	w      io.Writer
 	broken *atomic.Bool
+	absorb bool
 }
 
 func (o watched) Write(p []byte) (int, error) {
+	if o.absorb && o.broken.Load() {
+		return len(p), nil
+	}
 	n, err := o.w.Write(p)
 	if err != nil {
 		o.broken.Store(true)
+		if o.absorb {
+			return len(p), nil
+		}
 	}
 	return n, err
 }
@@ -298,7 +306,9 @@ func (s *server) run(ctx context.Context, pusher, command string, channel ssh.Ch
 	cmd := exec.Command("git", "-c", "pack.threads=1", "-c", "pack.windowMemory=64m", verb, r.Dir)
 	cmd.Env = gitEnv("PUSHMAN_REPO="+r.Name, "PUSHMAN_PUSHER="+pusher)
 	var broken atomic.Bool
-	cmd.Stdout, cmd.Stderr = watched{channel, &broken}, watched{channel.Stderr(), &broken}
+	// 푸시는 가지를 저장한 뒤에 상대가 끊어도 post-receive가 기록을 마쳐야 한다. 길어도 ctx가 끝나면 끊는다.
+	absorb := verb == "receive-pack"
+	cmd.Stdout, cmd.Stderr = watched{channel, &broken, absorb}, watched{channel.Stderr(), &broken, absorb}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return refuse("Git을 시작하지 못했습니다.")
@@ -309,7 +319,7 @@ func (s *server) run(ctx context.Context, pusher, command string, channel ssh.Ch
 	s.log.Printf("%s %s 끝남: %s", verb, name, outcome(cmd, err, broken.Load()))
 	var exit *exec.ExitError
 	switch {
-	case err == nil:
+	case err == nil && !broken.Load():
 		return 0
 	case errors.As(err, &exit) && exit.ExitCode() > 0:
 		return exit.ExitCode()
