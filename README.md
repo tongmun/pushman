@@ -134,7 +134,7 @@ PostgreSQL의 `pushman.events` 표에 남긴다. 표는 `pushman serve`가 처�
 | `ready`, `not-ready` | 받은 가지의 끝이 공개할 준비가 됐는지. `detail`에 문제 목록과 판 표기 |
 | `export-started`, `exported`, `export-failed`, `export-refused` | 내보내기를 시작했다, 원격에 있다, 실패했다, 준비되지 않았거나 원격의 이력이 달라 하지 않았다. `export-started` 뒤에 같은 `new_rev`의 끝이 없으면 도는 중이거나 결과를 아직 모르는 것이다. 준비되지 않았거나 GitHub 자격이 없어 시작하지 않은 것의 기록은 그 끝이 아니다 |
 
-열은 `id`, `at`, `kind`, `repo`, `ref`, `old_rev`, `new_rev`, `pusher`(공개 키 줄의 설명), `detail`, `sent_at`(MsgMan이 접수한 시각)이다. 비밀 값은 기록하지 않는다.
+열은 `id`, `at`, `kind`, `repo`, `ref`, `old_rev`, `new_rev`, `pusher`(공개 키 줄의 설명), `detail`, `sent_at`(MsgMan의 접수 응답을 받은 뒤 DB에 기록한 시각)이다. 비밀 값은 기록하지 않는다.
 
 ```sh
 kubectl -n postgres exec postgres-0 -- psql -U postgres -d pushman -c 'SELECT at, kind, repo, ref, pusher FROM pushman.events ORDER BY id DESC LIMIT 20'
@@ -153,9 +153,9 @@ MsgMan 연결을 설정하면 `received`, `rejected`, `ready`, `not-ready` 기�
 
 메시지의 `id`는 `pushman-<기록 id>`, `subject`는 저장소 이름이다. `payload`에는 `repo`, `ref`, `old`, `new`, `pusher`, `detail`이 있다. 수신자를 정하지 않은 보고다. PushMan은 구독하지 않는다.
 
-메시지는 일어난 일을 알릴 뿐이다. Git의 푸시와 가져오기는 SSH로, GitHub로 내보내기는 PushMan이 직접 한다. 둘 다 MsgMan이나 통문을 지나지 않는다.
+메시지는 일어난 일을 알릴 뿐이다. Git의 푸시와 가져오기는 SSH로, GitHub로 내보내기는 PushMan이 직접 한다. 둘 다 MsgMan이나 통문을 지나지 않는다. 현재 PushMan은 별도 웹 화면·HTTPS API나 MsgMan 명령 구독을 제공하지 않는다.
 
-관리자는 인스턴스 `pushman`에 위 네 주제의 발행을 승인하고([통문 README의 "승인과 철회"](https://github.com/tongmun/tongmun#승인과-철회). MsgMan은 같은 승인 목록을 본다), MsgMan이 신뢰하는 CA로 클라이언트 인증서를 발급해 Secret `pushman-tongmun`에 넣는다. Secret과 환경변수의 이름은 통문에 붙던 때의 것을 그대로 쓴다.
+관리자는 인스턴스 `pushman`에 위 네 주제의 발행을 승인한다. 구독 목록은 비운다. 요청한 네 주제 중 하나라도 승인되지 않으면 등록 전체가 거절된다. [수동 승인](https://github.com/tongmun/tongmun#승인과-철회)과 [TRMan 관리](#자동-재연결과-승인-확인)는 구분한다. MsgMan이 신뢰하는 CA로 클라이언트 인증서를 발급해 Secret `pushman-tongmun`에 넣는다. Secret과 환경변수의 이름은 통문에 붙던 때의 것을 그대로 쓴다.
 
 | 키 | 내용 |
 |---|---|
@@ -163,9 +163,19 @@ MsgMan 연결을 설정하면 `received`, `rejected`, `ready`, `not-ready` 기�
 | `ca.crt` | MsgMan 서버 인증서를 발급한 CA. 서버 인증서의 DNS 이름은 `url`의 이름과 같아야 한다 |
 | `tls.crt`, `tls.key` | 승인된 URI SAN이 든 클라이언트 인증서와 개인 키 |
 
-평문 `ws` 주소와 통문 서비스의 주소(`tongmun.tongmun.svc` 등)로는 접속하지 않는다. 까닭을 로그에 적고 기록은 보내지 않은 채 둔다. 통문을 IP나 다른 이름으로 적은 것은 주소만으로 가려내지 못한다. 그때는 `ca.crt`와 이름 검증이 막으므로 `ca.crt`에는 MsgMan 서버의 CA만 넣는다. 두 서버의 인증서를 같은 CA가 발급했으면 이름 검증만 남는다.
+평문 `ws` 주소와 통문 서비스의 주소(`tongmun.tongmun.svc` 등)로는 접속하지 않는다. 까닭을 로그에 적고 기록은 보내지 않은 채 둔다. 통문의 IP나 별칭은 이 검사로 가려내지 못한다. 해당 주소와 인증서 이름이 일치하고 CA도 신뢰하면 연결될 수 있으므로 `url`에 MsgMan Service 주소를 지정하고 `ca.crt`에는 MsgMan 서버의 CA만 넣는다.
 
 `url`은 파드가 뜰 때 읽는다. Secret을 고친 뒤에는 `kubectl -n pushman rollout restart statefulset/pushman`을 실행한다.
+
+### 자동 재연결과 승인 확인
+
+[발행 루프](yongol/cli/custom/pkg/gate/serve.go)는 시작할 때 DB에 연결하고 MsgMan 주소가 있으면 직접 연결해 네 주제를 등록한다. **접속·등록·발행 또는 DB 처리 오류로 루프가 끝나면 30초 뒤 다시 연결하고 등록한다.** 보낼 기록이 없으면 2초 간격으로 DB만 조회한다. 이때 연결이 끊겨도 별도 연결 감시는 없어 다음 발행에서야 오류를 확인할 수 있다.
+
+한 번에 최대 50건을 기록 ID 순으로 읽는다. `accepted`를 받은 후에만 `sent_at`을 적는다. 접수 응답이나 DB 갱신에 실패하면 해당 기록부터 같은 ID로 다시 보낸다. 앞선 기록이 계속 거절되면 뒤의 발행도 지연된다. 접수는 구독자의 인수나 업무 완료를 뜻하지 않는다. 내보내기 기록은 발행 대상에서 제외하므로 `sent_at`이 비어 있어도 재전송하지 않는다.
+
+MsgMan은 승인 범위 안에서 일부 주제만 등록할 수 있다. [TRMan의 연결 확인](https://github.com/tongmun/msgman#trman-승인과-연결-확인)은 승인 세대와 현재 직접 연결, 승인·등록한 주제 집합이 모두 일치해야 한다. 주제를 더 승인해도 PushMan은 위 네 주제만 등록한다. TRMan에서 `pushman`의 신원은 `spiffe://tongmun.com/ns/pushman/sa/pushman`이다. 관리 대상 목록은 권한 상한만 정하고, 실제 부여는 관리자 승인을 거친다. TRMan은 기존 수동 등록을 자동 인수하지 않는다. SSH 접속 성공만으로 메시지 등록 여부를 알 수 없다.
+
+현재 배포 기준은 이 저장소의 [StatefulSet](k8s/pushman/statefulset.yaml)이다. TRMan의 공통 Deployment만으로는 SSH 키와 저장소 목록, PostgreSQL 접속 정보와 Git 서비스 설정을 구성하지 못한다. 별도 AsyncAPI 명세도 없다. TRMan을 통한 설치·승인 전환은 검증하지 않았다.
 
 ## Kubernetes에 올리기
 
