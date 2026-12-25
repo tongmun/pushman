@@ -38,6 +38,15 @@ func TestManagerAccess(t *testing.T) {
 	if webOrigin(r) {
 		t.Fatal("외부에서 API 열람 허용")
 	}
+	if !strings.Contains(managePage, `class="brand"`) || !strings.Contains(managePage, "--ink:") || !strings.Contains(managePage, "<style>") || !strings.Contains(managePage, "<script>") {
+		t.Fatal("통문 홈, 공통 스타일 또는 스크립트 누락")
+	}
+	if strings.Contains(managePage, "TONGMUN_") || !strings.Contains(managePage, `href="data:image/png;base64,`) {
+		t.Fatal("공통 UI 렌더링")
+	}
+	if !strings.Contains(manageCSP, "; img-src data:;") || !strings.Contains(manageCSP, webHash("style")) || !strings.Contains(manageCSP, webHash("script")) {
+		t.Fatal("관리 화면 CSP")
+	}
 }
 
 // 실제 용골 서버와 임시 PG만 쓴다. GitHub에는 연결하지 않는다.

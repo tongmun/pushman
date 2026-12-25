@@ -15,10 +15,13 @@ import (
 	"github.com/gin-gonic/gin"
 	tm "github.com/tangine/tangine/go/pkg/tangine"
 	service "github.com/tangine/tangstd/go/pkg/errors"
+	"github.com/tongmun/tongmun/go/pkg/ui"
 )
 
 //go:embed page.html
-var managePage string
+var manageTemplate string
+
+var managePage = ui.Render(manageTemplate)
 
 func webHash(tag string) string {
 	_, rest, _ := strings.Cut(managePage, "<"+tag+">")
@@ -27,7 +30,7 @@ func webHash(tag string) string {
 	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
 }
 
-var manageCSP = "default-src 'none'; script-src " + webHash("script") + "; style-src " + webHash("style") + "; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+var manageCSP = "default-src 'none'; script-src " + webHash("script") + "; style-src " + webHash("style") + "; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 // WebEnabled는 기존 SSH 전용 설치에서 HTTP 포트를 열지 않도록 관리 명단의 유무를 읽는다.
 func WebEnabled(tm.Context, tm.Backing) (float64, any) {
