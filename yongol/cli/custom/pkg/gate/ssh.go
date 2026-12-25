@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -220,6 +222,48 @@ func parseCommand(command string) (verb, name string, ok bool) {
 	return "", "", false
 }
 
+// watched는 w에 그대로 쓰면서 쓰기가 실패했는지만 남긴다. 프로세스도 실패하면 Wait가 쓰기 오류를 돌려주지 않아 따로 본다.
+type watched struct {
+	w      io.Writer
+	broken *atomic.Bool
+}
+
+func (o watched) Write(p []byte) (int, error) {
+	n, err := o.w.Write(p)
+	if err != nil {
+		o.broken.Store(true)
+	}
+	return n, err
+}
+
+// outcome은 runGroup이 err로 끝낸 cmd의 결과를 로그에 적을 말로 바꾼다. 프로세스의 끝과 채널 출력의 실패를 나누어 적는다.
+// 상대가 출력을 다 읽지 않고 닫으면 프로세스가 0으로 끝나도 채널 출력은 오류다. 원문 오류는 적지 않는다.
+func outcome(cmd *exec.Cmd, err error, broken bool) string {
+	var process string
+	switch {
+	case errors.Is(err, errLeft):
+		// 아직 Wait가 도는 중이라 ProcessState를 읽지 않는다.
+		process = "프로세스 정리되지 않음"
+		if !broken {
+			return process + ", 채널 출력 미확정"
+		}
+	case cmd.ProcessState == nil:
+		return "프로세스 시작하지 못함"
+	default:
+		if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			process = fmt.Sprintf("프로세스 신호 %d로 끊김", int(status.Signal()))
+		} else {
+			process = fmt.Sprintf("프로세스 종료 코드 %d", cmd.ProcessState.ExitCode())
+		}
+		// 프로세스가 성공했는데 남은 오류는 출력을 옮기다 난 것이다.
+		broken = broken || cmd.ProcessState.Success() && err != nil
+	}
+	if broken {
+		return process + ", 채널 출력 오류"
+	}
+	return process + ", 채널 출력 정상"
+}
+
 // run은 Git 명령 하나를 돌리고 종료 코드를 돌려준다. 저장소 목록에 있는 저장소만 받는다.
 func (s *server) run(ctx context.Context, pusher, command string, channel ssh.Channel) int {
 	refuse := func(text string) int {
@@ -253,7 +297,8 @@ func (s *server) run(ctx context.Context, pusher, command string, channel ssh.Ch
 	defer cancel()
 	cmd := exec.Command("git", "-c", "pack.threads=1", "-c", "pack.windowMemory=64m", verb, r.Dir)
 	cmd.Env = gitEnv("PUSHMAN_REPO="+r.Name, "PUSHMAN_PUSHER="+pusher)
-	cmd.Stdout, cmd.Stderr = channel, channel.Stderr()
+	var broken atomic.Bool
+	cmd.Stdout, cmd.Stderr = watched{channel, &broken}, watched{channel.Stderr(), &broken}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return refuse("Git을 시작하지 못했습니다.")
@@ -261,7 +306,7 @@ func (s *server) run(ctx context.Context, pusher, command string, channel ssh.Ch
 	go func() { io.Copy(in, channel); in.Close() }()
 	// 끊을 때 훅은 하던 기록을 마칠 틈을 준다.
 	err = runGroup(ctx, cmd, false)
-	s.log.Printf("%s %s (%s) 끝남: %v", verb, name, pusher, err == nil)
+	s.log.Printf("%s %s 끝남: %s", verb, name, outcome(cmd, err, broken.Load()))
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
